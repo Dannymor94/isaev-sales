@@ -34,6 +34,18 @@ def migrate(db):
       id INTEGER PRIMARY KEY, deal_id INTEGER NOT NULL REFERENCES deals(id),
       old_stage TEXT, new_stage TEXT NOT NULL, actor_id INTEGER,
       origin TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS deal_next_actions(
+      deal_id INTEGER PRIMARY KEY REFERENCES deals(id),
+      action TEXT NOT NULL, due_date TEXT NOT NULL, actor_id INTEGER NOT NULL,
+      changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS next_action_events(
+      id INTEGER PRIMARY KEY, deal_id INTEGER NOT NULL REFERENCES deals(id),
+      action TEXT NOT NULL, due_date TEXT NOT NULL, actor_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS deal_classification_events(
+      id INTEGER PRIMARY KEY, deal_id INTEGER NOT NULL REFERENCES deals(id),
+      old_direction TEXT NOT NULL, new_direction TEXT NOT NULL, actor_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS core_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     COMMIT;
     """)

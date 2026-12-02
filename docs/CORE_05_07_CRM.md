@@ -12,3 +12,8 @@ Experimental feature flags: FORUM_MODE=1 and CRM_ENABLED=1 (both off by default)
 - Direction/stage filtering, case-insensitive search, authorized stage counts and explicit total; max 500 returned records, no pagination. Counts are current state distribution, not historical conversion.
 - Closed deals immutable for stage edits and cannot be used to assign a client. New sales use new deals. Assignment requires deal version and profile version. No assignment UI yet; use forum commands.
 - Do not enable CRM until bot token rotation (token disclosure allows forged initData). No production data. Real forum behavior, device UX and external CRM integration remain unverified.
+
+## SALES-01: worklist and classification
+- Next action is a manual task with date (Moscow UTC+3), not a scheduled message. Today includes overdue active deals. Closed deals excluded. Completion clears action, preserves audit history. All mutations require current version and actor permission.
+- General lead can be classified explicitly; duplicates rejected rather than merged. No auto-classification or automatic outreach.
+- No additional infrastructure; same feature flag CRM_ENABLED. Mobile browser/device validation pending.
