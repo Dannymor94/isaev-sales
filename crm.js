@@ -3,7 +3,10 @@ const app=window.Telegram?.WebApp;
 const status=document.getElementById('status'), list=document.getElementById('deals');
 const direction=document.getElementById('direction'), refresh=document.getElementById('refresh'), count=document.getElementById('count');
 const search=document.getElementById('search'), summary=document.getElementById('summary');
-let stage='all', work='all';
+let stage='all', work='all', tab='home', view='list', expanded=null;
+const pages=['home','dialogs','deals-page','contacts','more'];
+const titles={home:'Главная',dialogs:'Диалоги','deals-page':'Сделки',contacts:'Контакты',more:'Ещё'};
+const stageFilter=document.getElementById('stage-filter');
 const allWork=document.getElementById('all-work'), dueWork=document.getElementById('due-work');
 const labels={general:'Общие обращения',tours:'Туры',consultations:'Консультации',books:'Книги',yoga:'Йога',new:'Новый',working:'В работе',offered:'Предложение',awaiting_payment:'Ожидает оплаты',won:'Успешно',lost:'Отказ',deferred:'Отложено'};
 let busy=false;
@@ -19,41 +22,46 @@ async function call(op,extra={}){
   if(!res.ok)throw Error('Не удалось получить подтверждение. Обновите список.');
   return res.json();
 }
-function render(data){
-  list.replaceChildren(); summary.replaceChildren();
-  firstTouch.hidden=!data.supervisor;
-  if(!data.supervisor)firstTouch.replaceChildren();
-  allWork.setAttribute('aria-pressed',String(work==='all'));dueWork.setAttribute('aria-pressed',String(work==='due'));
-  dueWork.textContent='Сегодня · '+data.due_count;
-  const total=Object.values(data.counts).reduce((a,b)=>a+b,0);
-  for(const s of ['all',...data.stages]){
-    const b=el('button',(s==='all'?'Все':labels[s])+' · '+(s==='all'?total:data.counts[s]));
-    b.type='button'; b.setAttribute('aria-pressed',String(stage===s));
-    b.addEventListener('click',()=>{stage=s;run(load);});summary.append(b);
+function openTab(next){
+  tab=next;
+  for(const id of pages)document.getElementById(id).hidden=id!==next;
+  document.getElementById('page-title').textContent=titles[next];
+  for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-pressed',String(b.dataset.tab===next));
+  window.scrollTo(0,0);
+}
+function show(next,filters={}){
+  if(busy)return;
+  if(next==='deals-page'){
+    stage=filters.stage||'all';work=filters.work||'all';direction.value=filters.direction||'all';search.value=filters.search||'';expanded=filters.id??null;
   }
-  count.textContent='Сделок: '+data.total+(data.total>data.deals.length?' · показано '+data.deals.length:'');
-  if(!data.deals.length){list.append(el('p','Нет доступных сделок.'));return;}
-  for(const d of data.deals){
-    const card=el('article',undefined,'deal');
-    card.append(el('h2',d.name),el('p',(d.username?'@'+d.username+' · ':'')+(labels[d.direction]||d.direction)+(d.product_name?' · '+d.product_name:''),'sub'));
-    card.append(el('p','Сделка #'+d.id+' · '+(d.owner_id?'Назначена':'Без ответственного'),'sub'));
+  openTab(next);run(load);
+}
+function openDeal(d){
+  view='list';
+  show('deals-page',{direction:d.direction,search:String(d.client_id),id:d.id});
+}
+function cardFor(d,data){
+    const card=el('article',undefined,'deal');card.dataset.dealId=String(d.id);
+    const head=el('div',undefined,'deal-head'), names=el('div');
+    names.append(el('h2',d.name),el('p',(d.product_name||labels[d.direction]||d.direction),'sub'));head.append(names,el('span',d.price_rub===null?'—':money(d.price_rub),'amount'));card.append(head);
+    card.append(el('span',labels[d.stage]||d.stage,'stage-tag'));
+    if(d.next_action)card.append(el('p',d.next_action+' · '+d.due_date,d.is_due?'due':'sub'));
     const actions=el('div',undefined,'actions'), select=el('select');
     select.setAttribute('aria-label','Статус сделки '+d.id);
     for(const s of data.stages){const option=el('option',labels[s]||s);option.value=s;select.append(option);}
-    select.value=d.stage;
-    select.dataset.closed=String(['won','lost'].includes(d.stage));
-    select.disabled=select.dataset.closed==='true';
-    select.addEventListener('change',()=>run(async()=>{await call('stage',{id:d.id,version:d.version,stage:select.value});await load();}));
-    actions.append(select);
+    select.value=d.stage;select.dataset.closed=String(['won','lost'].includes(d.stage));select.disabled=select.dataset.closed==='true';
+    select.addEventListener('change',()=>run(async()=>{await call('stage',{id:d.id,version:d.version,stage:select.value});await load();}));actions.append(select);
     if(d.topic_url && /^https:\/\/t\.me\/c\/[0-9]+\/[0-9]+$/.test(d.topic_url)){
-      const button=el('button','Переписка');button.type='button';
-      button.addEventListener('click',()=>app.openTelegramLink(d.topic_url));actions.append(button);
+      const button=el('button','Переписка');button.type='button';button.addEventListener('click',()=>app.openTelegramLink(d.topic_url));actions.append(button);
     }
     card.append(actions);
-    card.append(el('p',d.price_rub===null?'Стоимость не указана':'Стоимость '+money(d.price_rub)+' · внесено '+money(d.paid_rub)+' · остаток '+money(d.balance_rub),'sub'));
-    renderCommerce(card,d,data);
+    const details=el('details',undefined,'detail-box');details.open=expanded===d.id;details.addEventListener('toggle',()=>{if(details.open)expanded=d.id;else if(expanded===d.id)expanded=null;});
+    details.append(el('summary','Детали сделки'));
+    const body=el('div');details.append(body);
+    body.append(el('p','Сделка #'+d.id+' · '+(d.owner_id?'Назначена':'Без ответственного'),'sub'));
+    body.append(el('p',d.price_rub===null?'Стоимость не указана':'Внесено '+money(d.paid_rub)+' · остаток '+money(d.balance_rub),'sub'));
+    renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
-    if(d.next_action)card.append(el('p',d.next_action+' · '+d.due_date+(d.is_due?' · к выполнению':''),d.is_due?'due':'sub'));
     if(!closed){
       const task=el('details',undefined,'task');
       task.append(el('summary',d.next_action?'Изменить следующее действие':'Запланировать действие'));
@@ -63,18 +71,70 @@ function render(data){
       const save=el('button','Сохранить');save.type='button';
       save.addEventListener('click',()=>{if(!action.value.trim()||!date.value){status.textContent='Укажите действие и дату.';return;}run(async()=>{await call('next_action',{id:d.id,version:d.version,action:action.value,due_date:date.value});await load();});});task.append(save);
       if(d.next_action){const clear=el('button','Выполнено');clear.type='button';clear.addEventListener('click',()=>run(async()=>{await call('next_action',{id:d.id,version:d.version,action:'',due_date:''});await load();}));task.append(clear);}
-      card.append(task);
+      body.append(task);
       if(d.direction==='general'){
         const classify=el('details',undefined,'task');classify.append(el('summary','Указать направление'));
         const select=el('select');select.setAttribute('aria-label','Направление обращения');
         for(const v of ['tours','consultations','books','yoga']){const opt=el('option',labels[v]);opt.value=v;select.append(opt);}
         const assign=el('button','Сохранить направление');assign.type='button';
         assign.addEventListener('click',()=>run(async()=>{await call('classify',{id:d.id,version:d.version,direction:select.value});await load();}));
-        classify.append(select,assign);card.append(classify);
+        classify.append(select,assign);body.append(classify);
       }
     }
-    list.append(card);
+
+    card.append(details);return card;
+}
+function render(data){
+  list.replaceChildren();summary.replaceChildren();list.className='';
+  allWork.setAttribute('aria-pressed',String(work==='all'));dueWork.setAttribute('aria-pressed',String(work==='due'));dueWork.textContent='Сегодня · '+data.due_count;
+  stageFilter.replaceChildren();for(const s of ['all',...data.stages]){const opt=el('option',s==='all'?'Все стадии':labels[s]);opt.value=s;stageFilter.append(opt);}stageFilter.value=stage;
+  for(const b of document.querySelectorAll('#views button'))b.setAttribute('aria-pressed',String(b.dataset.view===view));
+  const total=Object.values(data.counts).reduce((a,b)=>a+b,0);
+  for(const s of ['all',...data.stages]){
+    const b=el('button',(s==='all'?'Все':labels[s])+' · '+(s==='all'?total:data.counts[s]));b.type='button';b.setAttribute('aria-pressed',String(stage===s));b.addEventListener('click',()=>{stage=s;run(load);});summary.append(b);
   }
+  count.textContent='Сделок: '+data.total+(data.total>data.deals.length?' · показано '+data.deals.length:'');
+  if(view==='kanban'){
+    list.className='kanban';
+    for(const s of data.stages.filter(s=>stage==='all'||s===stage)){
+      const col=el('section',undefined,'column');col.append(el('h3',labels[s]+' · '+data.counts[s]));
+      const ds=data.deals.filter(d=>d.stage===s);for(const d of ds)col.append(cardFor(d,data));
+      if(!ds.length)col.append(el('p','Нет сделок','empty'));list.append(col);
+    }
+  }else if(view==='table'){
+    list.className='table-wrap';const table=el('table'),thead=el('thead'),head=el('tr');
+    for(const title of ['Клиент / услуга','Стадия','Сумма',''])head.append(el('th',title));thead.append(head);table.append(thead);
+    const tbody=el('tbody');for(const d of data.deals){const tr=el('tr'),name=el('td',d.name);name.append(el('p',d.product_name||labels[d.direction],'sub'));tr.append(name,el('td',labels[d.stage]),el('td',d.price_rub===null?'—':money(d.price_rub)));
+      const cell=el('td');actionButton(cell,'Открыть',()=>{view='list';expanded=d.id;render(data);document.querySelector('[data-deal-id="'+d.id+'"]')?.scrollIntoView({block:'start'});});tr.append(cell);tbody.append(tr);
+    }table.append(tbody);list.append(table);
+  }else for(const d of data.deals)list.append(cardFor(d,data));
+  if(!data.deals.length&&view!=='kanban')list.append(el('p','Нет доступных сделок.','empty'));
+}
+function miniRow(parent,d,subtitle,handler){
+  const btn=el('button',undefined,'mini-row'),names=el('span',d.name);names.append(el('small',subtitle));btn.append(names,el('span','›'));btn.type='button';btn.addEventListener('click',handler);parent.append(btn);
+}
+function renderHome(data,due){
+  const page=document.getElementById('home');page.replaceChildren();
+  const hero=el('div',undefined,'hero');hero.append(el('p','Остаток к получению по активным сделкам','sub'),el('strong',money(data.potential_rub)),el('p','Учтено оплат (нетто): '+money(data.paid_total_rub),'sub'));
+  if(data.unknown_price)hero.append(el('p','Без указанной цены: '+data.unknown_price,'sub'));page.append(hero);
+  const metrics=el('div',undefined,'metrics');
+  for(const [name,n,filter] of [['Новые',data.counts.new,{stage:'new'}],['Сегодня',data.due_count,{work:'due'}],['В работе',data.counts.working,{stage:'working'}],['Ожидают оплаты',data.counts.awaiting_payment,{stage:'awaiting_payment'}]]){
+    const b=el('button',undefined,'metric');b.type='button';b.append(el('span',name),el('b',String(n)));b.addEventListener('click',()=>show('deals-page',filter));metrics.append(b);
+  }page.append(metrics,el('h2','Требуют внимания'));
+  for(const d of due.deals.slice(0,5))miniRow(page,d,d.next_action+' · '+d.due_date,()=>openDeal(d));
+  if(!due.deals.length)page.append(el('p','Нет задач на сегодня.','empty'));
+  page.append(el('h2','Последние сделки'));for(const d of data.deals.slice(0,5))miniRow(page,d,(d.product_name||labels[d.direction])+' · '+labels[d.stage],()=>openDeal(d));
+  if(!data.deals.length)page.append(el('p','Пока нет сделок.','empty'));
+}
+function renderClients(data,dialogs){
+  const page=document.getElementById(dialogs?'dialogs':'contact-list');page.replaceChildren();
+  const seen=new Set();page.append(el('p',dialogs?'Один клиент — одна тема Telegram.':'Клиенты с зарегистрированными сделками.','sub'));
+  if(dialogs&&!data.deals.some(d=>d.topic_url))page.append(el('p','Клиентские темы ещё не подключены. Переписка пока в общей группе.','panel'));
+  for(const d of data.deals){if(seen.has(d.client_id))continue;seen.add(d.client_id);const n=data.deals.filter(x=>x.client_id===d.client_id).length;
+    miniRow(page,d,(d.username?'@'+d.username+' · ':'')+'Сделок: '+n+(dialogs&&!d.topic_url?' · тема не создана':''),()=>{if(dialogs&&d.topic_url&&/^https:\/\/t\.me\/c\/[0-9]+\/[0-9]+$/.test(d.topic_url))app.openTelegramLink(d.topic_url);else openDeal(d);});
+  }
+  if(!seen.size)page.append(el('p','Нет клиентов со сделками.','empty'));
+  if(data.total>data.deals.length)page.append(el('p','Показаны клиенты из первых '+data.deals.length+' сделок.','sub'));
 }
 function field(parent,title,type='text',value=''){
   const label=el('label',title), input=el('input');input.type=type;input.value=value;
@@ -120,7 +180,7 @@ function renderCommerce(card,d,data){
 }
 function renderCatalog(data){
   catalog.replaceChildren();
-  const panel=el('details',undefined,'deal');panel.append(el('summary','Каталог и быстрые ответы'));
+  const panel=el('details',undefined,'deal');panel.open=true;panel.append(el('summary','Каталог и быстрые ответы'));
   const template=el('select');template.setAttribute('aria-label','Шаблон ответа');
   for(const [i,t] of catalogData.templates.entries()){const o=el('option',t.name);o.value=String(i);template.append(o);}
   const draft=el('textarea');draft.setAttribute('aria-label','Текст ответа');draft.value=catalogData.templates[0]?.text||'';
@@ -178,18 +238,31 @@ async function renderInvites(){
   firstTouch.append(panel);
 }
 async function load(){
-  const data=await call('list',{direction:direction.value,stage,search:search.value,work});
-  catalogData=await call('catalog');
-  render(data);renderCatalog(data);
-  if(data.supervisor)await renderInvites();
+  const requested=tab;
+  if(requested==='deals-page'){
+    const data=await call('list',{direction:direction.value,stage,search:search.value,work});
+    catalogData=await call('catalog');render(data);return;
+  }
+  const data=await call('list');
+  if(requested==='home')renderHome(data,await call('list',{work:'due'}));
+  else if(requested==='dialogs')renderClients(data,true);
+  else if(requested==='contacts'){renderClients(data,false);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();}
+  else if(requested==='more'){catalogData=await call('catalog');renderCatalog(data);}
 }
 async function run(action){
   if(busy)return;
   busy=true;status.textContent='Загрузка…';
-  direction.disabled=true;search.disabled=true;refresh.disabled=true;for(const x of document.querySelectorAll('#deals select,#deals button,#deals input,#summary button,#work button,#first-touch button,#first-touch input,#first-touch select,#catalog button,#catalog input,#catalog select'))x.disabled=true;
+  for(const x of document.querySelectorAll('button,input,select'))x.disabled=true;
   try{await action();status.textContent='';}
-  catch(e){catalog.replaceChildren();list.replaceChildren();summary.replaceChildren();firstTouch.replaceChildren();firstTouch.hidden=true;count.textContent='';status.textContent=e.message||'Ошибка';}
-  finally{busy=false;direction.disabled=false;search.disabled=false;refresh.disabled=false;for(const x of document.querySelectorAll('#deals select,#deals button,#deals input,#summary button,#work button,#first-touch button,#first-touch input,#first-touch select,#catalog button,#catalog input,#catalog select'))x.disabled=x.dataset.closed==='true';}
+  catch(e){for(const id of ['home','dialogs','contact-list','deals','summary','first-touch','catalog'])document.getElementById(id).replaceChildren();count.textContent='';status.textContent=e.message||'Ошибка';}
+  finally{busy=false;for(const x of document.querySelectorAll('button,input,select'))x.disabled=x.dataset.closed==='true';}
 }
-if(!app?.initData){status.textContent='Откройте реестр командой /crm в личном чате с ботом.';refresh.disabled=true;direction.disabled=true;search.disabled=true;allWork.disabled=true;dueWork.disabled=true;}
-else{app.ready();app.expand();allWork.addEventListener('click',()=>{work='all';stage='all';run(load);});dueWork.addEventListener('click',()=>{work='due';stage='all';run(load);});direction.addEventListener('change',()=>{stage='all';run(load);});search.addEventListener('change',()=>{stage='all';run(load);});refresh.addEventListener('click',()=>run(load));run(load);}
+if(!app?.initData){status.textContent='Откройте CRM командой /crm в личном чате с ботом.';for(const x of document.querySelectorAll('button,input,select'))x.disabled=true;}
+else{
+ app.ready();app.expand();
+ for(const b of document.querySelectorAll('nav button'))b.addEventListener('click',()=>show(b.dataset.tab));
+ for(const b of document.querySelectorAll('#views button'))b.addEventListener('click',()=>{view=b.dataset.view;run(load);});
+ allWork.addEventListener('click',()=>{work='all';stage='all';run(load);});dueWork.addEventListener('click',()=>{work='due';stage='all';run(load);});
+ direction.addEventListener('change',()=>{stage='all';run(load);});stageFilter.addEventListener('change',()=>{stage=stageFilter.value;run(load);});
+ search.addEventListener('change',()=>{stage='all';run(load);});refresh.addEventListener('click',()=>run(load));run(load);
+}

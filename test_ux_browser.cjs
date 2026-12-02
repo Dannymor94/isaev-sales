@@ -1,0 +1,65 @@
+// Browser checks with synthetic data; no real Telegram or Railway calls.
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const http=require('node:http');
+const stages=['new','working','offered','awaiting_payment','won','lost','deferred'];
+const sample={id:1,client_id:2,direction:'tours',product:'',product_name:'TEST tour',name:'Synthetic customer',username:'test',stage:'new',version:0,owner_id:1,profile_version:0,price_rub:38000,paid_rub:5000,balance_rub:33000,next_action:'Отправить программу',due_date:'2026-12-03',is_due:true,topic_url:'https://t.me/c/1234567890/101'};
+let deal={...sample};
+const server=http.createServer((req,res)=>{
+ if(req.url==='/crm'){res.setHeader('content-type','text/html');return res.end(fs.readFileSync('crm.html'));}
+ if(req.url==='/crm.js'){res.setHeader('content-type','application/javascript');return res.end(fs.readFileSync('crm.js'));}
+ if(req.url==='/crm/api'&&req.method==='POST'){
+  let body='';req.on('data',x=>body+=x);req.on('end',()=>{
+   const q=JSON.parse(body);let out;
+   if(q.init_data!=='synthetic'){res.statusCode=403;return res.end();}
+   if(q.op==='list'){
+    const counts=Object.fromEntries(stages.map(s=>[s,Number(s===deal.stage)]));
+    const visible=(!q.stage||q.stage==='all'||q.stage===deal.stage)&&(!q.direction||q.direction==='all'||q.direction===deal.direction);
+    out={deals:visible?[deal]:[],limit:500,total:Number(visible),counts,stages,due_count:1,today:'2026-12-03',supervisor:true,potential_rub:33000,paid_total_rub:5000,unknown_price:0};
+   }else if(q.op==='catalog')out={products:[],templates:[{name:'Приветствие',text:'Тестовый ответ'}]};
+   else if(q.op==='invitations')out={invitations:[],counts:{joined:0,prepared:0,sent_recorded:0,declined:0},intro:'Тестовое приглашение'};
+   else if(q.op==='stage'){assert.equal(q.version,deal.version);deal={...deal,stage:q.stage,version:deal.version+1};out={version:deal.version};}
+   else{res.statusCode=409;return res.end();}
+   res.setHeader('content-type','application/json');res.end(JSON.stringify(out));
+  });return;
+ }
+ res.statusCode=404;res.end();
+});
+async function ready(page){await page.waitForFunction(()=>document.querySelector('#status').textContent==='');}
+async function tab(page,name){await page.locator('nav button[data-tab="'+name+'"]').click();await ready(page);}
+async function fit(page,width){assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),'Document overflow at '+width);}
+(async()=>{
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const browser=await chromium.launch({headless:true});
+ try{
+  for(const width of [360,390,768,1440]){
+   deal={...sample};const page=await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'dark':'light'});
+   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
+   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'application/javascript',body:"window.Telegram={WebApp:{initData:'synthetic',ready(){},expand(){},openTelegramLink(url){window.__opened=url;}}};"}));
+   await page.goto('http://127.0.0.1:'+server.address().port+'/crm');await ready(page);
+   assert.equal(await page.locator('#home .metric').count(),4);await fit(page,width);
+   assert.equal(await page.locator('#first-touch').isVisible(),false);
+   await tab(page,'deals-page');assert.equal(await page.locator('#deals .deal').count(),1);await fit(page,width);
+   await page.getByRole('button',{name:'Канбан',exact:true}).click();await ready(page);
+   assert.equal(await page.locator('#deals .column').count(),7);await fit(page,width);
+   await page.getByRole('button',{name:'Таблица',exact:true}).click();await ready(page);
+   assert.equal(await page.locator('#deals tbody tr').count(),1);await fit(page,width);
+   await page.getByRole('button',{name:'Открыть',exact:true}).click();
+   assert.equal(await page.locator('#deals .detail-box').evaluate(x=>x.open),true);
+   await page.getByLabel('Статус сделки 1',{exact:true}).selectOption('working');await ready(page);
+   assert.equal(deal.stage,'working');
+   await tab(page,'dialogs');await page.locator('#dialogs .mini-row').click();
+   assert.equal(await page.evaluate(()=>window.__opened),sample.topic_url);await fit(page,width);
+   await tab(page,'contacts');assert.equal(await page.locator('#first-touch').isVisible(),true);await fit(page,width);
+   await tab(page,'more');assert.equal(await page.getByLabel('Текст ответа').isVisible(),true);await fit(page,width);
+   assert.deepEqual(errors,[]);await page.close();console.log('PASS '+width+'px');
+  }
+  const page=await browser.newPage();
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'application/javascript',body:'window.Telegram={WebApp:{initData:""}};'}));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/crm');
+  await page.waitForFunction(()=>document.querySelector('nav button').disabled);
+  assert.match(await page.locator('#status').textContent(),/\/crm/);
+  console.log('PASS unauthenticated UI');await page.close();
+ }finally{await browser.close();server.close();}
+})().catch(e=>{console.error(e);server.close();process.exitCode=1;});

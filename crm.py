@@ -52,6 +52,9 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
     if work not in ('all','due'): raise ValueError('Invalid work filter')
     business_date=today()
     due_count=0
+    potential=0
+    paid_total=0
+    unknown_price=0
     query=search.strip().casefold()
     records=[]
     counts={s:0 for s in STAGES}
@@ -74,12 +77,16 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
         counts[current]+=1
         if stage!='all' and stage!=current: continue
         total+=1
+        paid_total+=paid
+        if current not in ('won','lost','deferred'):
+            if price is None: unknown_price+=1
+            else: potential+=price-paid
         if len(records)>=500: continue
         link=None
         if bot.forum and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
         records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid))
-    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors}
+    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors}
 
 
 def dispatch(bot, token, data):
