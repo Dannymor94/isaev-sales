@@ -1,6 +1,7 @@
 import json, os, sqlite3, time, urllib.request, urllib.error, logging
 from pathlib import Path
 from core import DIRECTIONS, migrate, open_deal, remember_route, lookup_route, Delivery, recover_interrupted
+from topics import migrate_topics, save_profile, supervisor_ids, claim, sync_deal_owner, topic_client, ensure_topic
 
 MENU = {'Туры и ретриты':'Расскажите, какое путешествие вас интересует. Ассистент поможет узнать программу и условия.', 'Консультации':'Напишите, что хотели бы узнать о консультациях. Ассистент подскажет формат и доступное время.', 'Книги':'Напишите, какая книга или формат вас интересует. Ассистент поможет с заказом.', 'Йога и медитация':'Напишите, какая практика вас интересует. Ассистент подскажет расписание и условия.', 'Написать ассистенту':'Напишите ваш вопрос в этом чате. Ассистент ответит здесь.'}
 KEYBOARD = {'keyboard': [[{'text':x} for x in list(MENU)[i:i+2]] for i in range(0,len(MENU),2)],'resize_keyboard':True}
@@ -24,7 +25,7 @@ class API:
         return result['result']
 
 class Bot:
-    def __init__(self, api, db, admin_chat, admins, testers):
+    def __init__(self, api, db, admin_chat, admins, testers, *, forum=False, supervisors=None):
         self.api,self.db,self.admin_chat,self.admins,self.testers=api,db,admin_chat,admins,testers
         db.executescript('''CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, source TEXT NOT NULL DEFAULT '', interest TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS routes(message_id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL);
@@ -32,7 +33,10 @@ class Bot:
         CREATE TABLE IF NOT EXISTS events(update_id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL, direction TEXT NOT NULL, operator_id INTEGER, kind TEXT NOT NULL);
         ''')
         migrate(db)
+        migrate_topics(db)
         recover_interrupted(db)
+        self.forum=forum
+        self.supervisors=supervisor_ids(admins,supervisors)
     def send(self, chat, text, **kw): return self.delivery.send('sendMessage',chat_id=chat,text=text,**kw)
     def route(self, mid, uid, thread=0): remember_route(self.db,self.admin_chat,thread,mid,uid)
     def event(self, update, uid, direction, operator, kind): self.db.execute('INSERT OR IGNORE INTO events VALUES (?,?,?,?,?)',(update,uid,direction,operator,kind))
@@ -63,19 +67,39 @@ class Bot:
         cmd=txt.split(maxsplit=1)[0].split('@')[0] if txt else ''
         if cid==self.admin_chat and uid in self.admins:
             if cmd=='/id': self.send(cid,f'ID группы: {cid}\nВаш ID: {uid}'); return
+            thread=msg.get('message_thread_id') or 0
+            if (self.forum and thread<=1) or (not self.forum and thread!=0): return
+            target=topic_client(self.db,cid,thread) if self.forum else None
+            if self.forum and target not in self.testers: return
+            reply_args={'message_thread_id':thread} if thread else {}
+            if self.forum and cmd in ('/claim','/assign'):
+                try:
+                    parts=txt.split()
+                    if cmd=='/assign' and len(parts)!=2: raise ValueError('Missing operator')
+                    assignee=int(parts[1]) if cmd=='/assign' else uid
+                    with self.db: claim(self.db,target,uid,self.admins,self.supervisors,assignee)
+                except (PermissionError,ValueError):
+                    self.send(cid,'Назначение не разрешено.',**reply_args); return
+                self.send(cid,'Ответственный назначен.',**reply_args); return
             if txt.startswith('/'): return
             ref=msg.get('reply_to_message',{}).get('message_id')
-            thread=msg.get('message_thread_id') or 0
             replied=msg.get('reply_to_message',{})
             if (replied.get('message_thread_id') or 0)!=thread: return
             client=lookup_route(self.db,cid,thread,ref)
-            if client is None or client not in self.testers: return
+            if client is None or client not in self.testers or (self.forum and client!=target): return
+            owner=self.db.execute('SELECT owner_id FROM profiles WHERE client_id=?',(client,)).fetchone()
+            if owner is None: return
+            if owner[0] not in (None,uid) and uid not in self.supervisors:
+                self.send(cid,'Диалог закреплён за другим сотрудником.',**reply_args); return
+            if owner[0] is None:
+                with self.db: claim(self.db,client,uid,self.admins,self.supervisors)
             self.delivery.send('copyMessage',chat_id=client,from_chat_id=cid,message_id=mid)
-            self.event(n,client,'out',uid,'reply'); self.send(cid,'Ответ отправлен.'); return
+            self.event(n,client,'out',uid,'reply'); self.send(cid,'Ответ отправлен.',**reply_args); return
         if chat.get('type')!='private' or cid!=uid: return
         if cmd=='/id': self.send(cid,f'Ваш Telegram ID: {uid}'); return
         if uid not in self.testers: self.send(cid,'Бот пока работает в закрытом тестовом режиме.'); return
         self.db.execute('INSERT OR IGNORE INTO clients(id) VALUES (?)',(uid,))
+        save_profile(self.db,uid,sender)
         if cmd=='/start':
             source=txt.partition(' ')[2].strip()[:64]
             if source and all(c.isascii() and (c.isalnum() or c in '-_') for c in source):
@@ -84,10 +108,16 @@ class Bot:
         if cmd=='/menu': self.send(cid,'Выберите направление:',reply_markup=KEYBOARD); return
         if txt in MENU:
             if txt in DIRECTIONS:
-                open_deal(self.db,uid,DIRECTIONS[txt])
+                deal=open_deal(self.db,uid,DIRECTIONS[txt])
+                sync_deal_owner(self.db,deal,uid)
                 self.db.execute('UPDATE clients SET interest=? WHERE id=?',(txt,uid))
             self.send(cid,MENU[txt])
         if txt.startswith('/'): return
+        if self.forum:
+            thread=ensure_topic(self,uid)
+            copied=self.delivery.send('copyMessage',chat_id=self.admin_chat,from_chat_id=cid,message_id=mid,message_thread_id=thread)
+            self.route(copied['message_id'],uid,thread); self.event(n,uid,'in',None,'message')
+            return
         label=self.db.execute('SELECT source,interest FROM clients WHERE id=?',(uid,)).fetchone()
         notice=self.send(self.admin_chat,f'Клиент #{uid}\nИсточник: {label[0] or "не указан"}\nИнтерес: {label[1] or "не указан"}\nОтветьте на это сообщение или на сообщение клиента.')
         self.route(notice['message_id'],uid)
@@ -98,7 +128,8 @@ def main():
     token=os.environ['BOT_TOKEN']; admins=ids('ADMIN_IDS'); testers=ids('TESTER_IDS'); admin_chat=int(os.environ['ADMIN_CHAT_ID'])
     if not admins or not testers or admin_chat>=0: raise SystemExit('Configure ADMIN_IDS, TESTER_IDS and negative ADMIN_CHAT_ID')
     path=Path(os.getenv('DB_PATH','data/bot.sqlite3')); path.parent.mkdir(parents=True,exist_ok=True)
-    db=sqlite3.connect(path); api=API(token); bot=Bot(api,db,admin_chat,admins,testers)
+    db=sqlite3.connect(path); api=API(token); bot=Bot(api,db,admin_chat,admins,testers,forum=os.getenv('FORUM_MODE')=='1',supervisors=ids('SUPERVISOR_IDS') if 'SUPERVISOR_IDS' in os.environ else None)
+    if bot.forum and not api('getChat',chat_id=admin_chat).get('is_forum'): raise SystemExit('FORUM_MODE requires a forum supergroup')
     api('getMe')
     if api('getWebhookInfo').get('url'): raise SystemExit('Webhook already configured; refusing to replace it')
     offset=db.execute('SELECT COALESCE(MAX(id)+1,0) FROM updates').fetchone()[0]

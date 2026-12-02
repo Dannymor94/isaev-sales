@@ -105,7 +105,7 @@ class Delivery:
         try:
             result = self.api(method, **kwargs)
             self.db.execute("UPDATE outbox SET state='confirmed',result_id=? WHERE update_id=? AND seq=?",
-                            (result.get('message_id'),*key))
+                            (result.get('message_id',result.get('message_thread_id')),*key))
             self.db.commit()
             return result
         except Exception:
