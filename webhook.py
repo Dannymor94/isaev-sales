@@ -16,6 +16,10 @@ MAX_BODY = 2 * 1024 * 1024
 
 def make_handler(bot, secret, crm_token=None):
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(10)
+            super().setup()
+
         def log_message(self, *_):
             pass  # no URLs, request data, or credentials in logs
 
