@@ -1,0 +1,148 @@
+"""Small CRM contract, independent of any external provider.
+Mini App authentication only; no public data access, no external CRM credentials.
+"""
+import hashlib
+import hmac
+import json
+import time
+from urllib.parse import parse_qsl
+from core import DIRECTIONS, DEAL_DIRECTIONS, STAGES, change_stage
+from topics import claim
+from sales import today, set_next_action, classify_general
+import first_touch
+import commerce
+
+
+def authenticate(init_data, token, admins, now=None):
+    if not isinstance(init_data,str) or not 1<=len(init_data)<=8192:
+        raise PermissionError('Missing Telegram authorization')
+    try:
+        pairs=parse_qsl(init_data,strict_parsing=True,max_num_fields=32)
+        values=dict(pairs)
+        if len(values)!=len(pairs): raise ValueError()
+        supplied=values.pop('hash')
+        if len(supplied)!=64: raise ValueError()
+        check='\n'.join(f'{k}={v}' for k,v in sorted(values.items()))
+        secret=hmac.digest(b'WebAppData',token.encode(),'sha256')
+        expected=hmac.new(secret,check.encode(),hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(supplied,expected): raise ValueError()
+        age=(time.time() if now is None else now)-int(values['auth_date'])
+        if age < -30 or age > 900: raise ValueError()
+        actor=json.loads(values['user'])['id']
+        if type(actor) is not int or actor not in admins: raise ValueError()
+        return actor
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        raise PermissionError('Invalid Telegram authorization') from None
+
+
+def visible_deal(bot, deal, actor):
+    row=bot.db.execute("""SELECT d.client_id,p.owner_id,d.owner_id FROM deals d JOIN profiles p ON p.client_id=d.client_id WHERE d.id=?""",(deal,)).fetchone()
+    if not row or row[0] not in bot.testers:
+        raise PermissionError('Deal not accessible')
+    if actor not in bot.supervisors and (row[1]!=actor or row[2]!=actor):
+        raise PermissionError('Deal not accessible')
+    return row
+
+
+def registry(bot, actor, direction='all', stage='all', search='', work='all'):
+    if actor not in bot.admins: raise PermissionError('Unauthorized operator')
+    if direction!='all' and direction not in DEAL_DIRECTIONS: raise ValueError('Unknown direction')
+    if stage!='all' and stage not in STAGES: raise ValueError('Unknown stage')
+    if not isinstance(search,str) or len(search)>120: raise ValueError('Invalid search')
+    if work not in ('all','due'): raise ValueError('Invalid work filter')
+    business_date=today()
+    due_count=0
+    query=search.strip().casefold()
+    records=[]
+    counts={s:0 for s in STAGES}
+    total=0
+    rows=bot.db.execute("""SELECT d.id,d.client_id,d.direction,d.product_key,d.stage,d.version,d.owner_id,p.display_name,p.username,p.owner_id,t.thread_id,p.version,a.action,a.due_date,terms.product_name,terms.price_rub,COALESCE(pay.paid,0)
+      FROM deals d JOIN profiles p ON p.client_id=d.client_id
+      LEFT JOIN client_topics t ON t.client_id=d.client_id AND t.chat_id=? AND t.state='ready'
+      LEFT JOIN deal_next_actions a ON a.deal_id=d.id
+      LEFT JOIN deal_terms terms ON terms.deal_id=d.id
+      LEFT JOIN (SELECT deal_id,SUM(amount_rub) AS paid FROM payment_entries GROUP BY deal_id) pay ON pay.deal_id=d.id
+      WHERE (?='all' OR d.direction=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction))
+    for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid in rows:
+        if client not in bot.testers: continue
+        if actor not in bot.supervisors and (owner!=actor or client_owner!=actor): continue
+        haystack=f'{name} @{username} {client} {deal} {product_name or product}'.casefold()
+        if query and query not in haystack: continue
+        is_due=bool(due and due<=business_date and current not in ('won','lost'))
+        due_count+=int(is_due)
+        if work=='due' and not is_due: continue
+        counts[current]+=1
+        if stage!='all' and stage!=current: continue
+        total+=1
+        if len(records)>=500: continue
+        link=None
+        if bot.forum and thread and str(bot.admin_chat).startswith('-100'):
+            link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
+        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid))
+    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors}
+
+
+def dispatch(bot, token, data):
+    if not isinstance(data,dict): raise ValueError('Invalid request')
+    actor=authenticate(data.get('init_data'),token,bot.admins)
+    op=data.get('op')
+    if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'))
+    if op=='catalog':
+        return {'products':commerce.products(bot,actor),'templates':commerce.TEMPLATES}
+    if op=='product_save':
+        with bot.db:
+            iid=commerce.save_product(bot,actor,data)
+        return {'id':iid}
+    if op=='deal_create':
+        with bot.db:
+            iid=commerce.create_deal(bot,actor,data.get('client_id'),data.get('direction'),data.get('product_id'))
+        return {'id':iid}
+    if op in ('quote','payment'):
+        deal,version=data.get('id'),data.get('version')
+        if type(deal) is not int or type(version) is not int: raise ValueError('Invalid deal version')
+        visible_deal(bot,deal,actor)
+        with bot.db:
+            if op=='quote':
+                version=commerce.quote(bot.db,deal,version,actor,data.get('product_id'),data.get('price_rub'))
+            else:
+                version=commerce.add_payment(bot,deal,version,actor,data.get('amount_rub'),data.get('note'))
+        return {'version':version}
+    if op=='invitations':
+        return first_touch.registry(bot,actor)
+    if op=='invite_prepare':
+        with bot.db:
+            iid=first_touch.prepare(bot,actor,data.get('target_id'),data.get('source'),data.get('direction'),data.get('permission'))
+        return {'id':iid}
+    if op=='invite_mark':
+        with bot.db:
+            version=first_touch.mark(bot,actor,data.get('id'),data.get('version'),data.get('state'))
+        return {'version':version}
+    if op=='stage':
+        deal,version,stage=data.get('id'),data.get('version'),data.get('stage')
+        if type(deal) is not int or type(version) is not int or stage not in STAGES: raise ValueError('Invalid stage operation')
+        visible_deal(bot,deal,actor)
+        with bot.db:
+            version=change_stage(bot.db,deal,version,stage,actor,bot.admins,unrestricted=actor in bot.supervisors)
+        return {'version':version}
+    if op in ('next_action','classify'):
+        deal,version=data.get('id'),data.get('version')
+        if type(deal) is not int or type(version) is not int: raise ValueError('Invalid deal operation')
+        visible_deal(bot,deal,actor)
+        with bot.db:
+            if op=='next_action':
+                version=set_next_action(bot.db,deal,version,actor,data.get('action'),data.get('due_date'))
+            else:
+                version=classify_general(bot.db,deal,version,actor,data.get('direction'))
+        return {'version':version}
+    if op=='assign':
+        deal,target,version,profile_version=data.get('id'),data.get('operator_id'),data.get('version'),data.get('profile_version')
+        if any(type(v) is not int for v in (deal,target,version,profile_version)) or actor not in bot.supervisors:
+            raise PermissionError('Assignment not allowed')
+        row=visible_deal(bot,deal,actor)
+        with bot.db:
+            current=bot.db.execute('SELECT version,stage FROM deals WHERE id=?',(deal,)).fetchone()
+            if current[0]!=version or current[1] in ('won','lost'): raise ValueError('Stale or closed deal')
+            if bot.db.execute('SELECT version FROM profiles WHERE client_id=?',(row[0],)).fetchone()[0]!=profile_version: raise ValueError('Stale client version')
+            claim(bot.db,row[0],actor,bot.admins,bot.supervisors,target)
+        return {'ok':True}
+    raise ValueError('Unknown operation')

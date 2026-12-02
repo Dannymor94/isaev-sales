@@ -1,0 +1,107 @@
+"""Manual commercial accounting for the pilot, not a payment processor."""
+from core import DIRECTIONS, open_deal
+from sales import active_deal
+from topics import sync_deal_owner
+
+MAX_RUB=100_000_000
+TEMPLATES=[
+    {'name':'Первый ответ','text':'Здравствуйте! Спасибо, что написали. Я помогаю Александру с организацией его мероприятий и с удовольствием подскажу вам подробности. Что для вас сейчас особенно важно узнать?'},
+    {'name':'Уточнение интереса','text':'Подскажите, пожалуйста, какой формат вам был бы наиболее удобен? Так я смогу предложить подходящий вариант.'},
+    {'name':'Предложение','text':'Подготовил(а) информацию для вас. Если хотите, можем вместе уточнить детали и подобрать подходящий вариант.'},
+    {'name':'Повторный контакт','text':'Здравствуйте! Хотел(а) уточнить, остались ли у вас вопросы. Если сейчас неактуально, всё в порядке — напишите, когда будет удобно.'},
+    {'name':'Уточнение оплаты','text':'Подскажите, пожалуйста, нужна ли помощь с оформлением или оплатой? Буду на связи.'},
+]
+
+def rub(value):
+    if type(value) is not int or not 0<=value<=MAX_RUB:
+        raise ValueError('Amount must be whole rubles within pilot limit')
+    return value
+
+def products(bot, actor):
+    if actor not in bot.admins: raise PermissionError('Unauthorized')
+    supervisor=actor in bot.supervisors
+    return [{'id':r[0],'direction':r[1],'name':r[2],'price_rub':r[3],'active':bool(r[4]),'version':r[5]}
+            for r in bot.db.execute('SELECT id,direction,name,price_rub,active,version FROM catalog_products WHERE active=1 OR ? ORDER BY direction,name',(supervisor,))]
+
+def save_product(bot, actor, data):
+    if actor not in bot.supervisors: raise PermissionError('Catalog edit denied')
+    db=bot.db
+    iid,version,direction,name,price,active=(data.get(k) for k in ('id','version','direction','name','price_rub','active'))
+    if direction not in DIRECTIONS.values() or not isinstance(name,str) or not name.strip() or len(name)>120 or type(active) is not bool:
+        raise ValueError('Invalid catalog product')
+    name=name.strip();rub(price)
+    if iid is None:
+        cur=db.execute('INSERT INTO catalog_products(direction,name,price_rub,active) VALUES (?,?,?,?)',(direction,name,price,int(active)))
+        iid=cur.lastrowid
+    else:
+        if type(iid) is not int or type(version) is not int: raise ValueError('Invalid product version')
+        row=db.execute('SELECT direction,version FROM catalog_products WHERE id=?',(iid,)).fetchone()
+        if not row or row!=(direction,version): raise ValueError('Stale product or immutable direction')
+        cur=db.execute('UPDATE catalog_products SET name=?,price_rub=?,active=?,version=version+1 WHERE id=? AND version=?',(name,price,int(active),iid,version))
+        if cur.rowcount!=1: raise ValueError('Stale product')
+    db.execute('INSERT INTO catalog_events(product_id,actor_id,name,price_rub,active) VALUES (?,?,?,?,?)',(iid,actor,name,price,int(active)))
+    return iid
+
+def product_for(db, product, direction):
+    if type(product) is not int: raise ValueError('Invalid product')
+    row=db.execute('SELECT name,price_rub FROM catalog_products WHERE id=? AND direction=? AND active=1',(product,direction)).fetchone()
+    if not row: raise ValueError('Product unavailable or wrong direction')
+    return row
+
+def balance(db, deal):
+    return db.execute('SELECT COALESCE(SUM(amount_rub),0) FROM payment_entries WHERE deal_id=?',(deal,)).fetchone()[0]
+
+def quote(db, deal, version, actor, product, price):
+    rub(price)
+    row=active_deal(db,deal,version)
+    key='' if product is None else str(product)
+    old=db.execute('SELECT product_key FROM deals WHERE id=?',(deal,)).fetchone()[0]
+    existing=db.execute('SELECT product_name,price_rub FROM deal_terms WHERE deal_id=?',(deal,)).fetchone()
+    if key==old and existing and key:
+        name=existing[0] # preserve original product snapshot, including retired product
+    elif product is None: name=''
+    else: name,_=product_for(db,product,row[2])
+    if key!=old and db.execute('SELECT 1 FROM payment_entries WHERE deal_id=?',(deal,)).fetchone():
+        raise ValueError('Cannot change product with payment history')
+    if price<balance(db,deal): raise ValueError('Price below recorded payments')
+    if old==key and existing==(name,price): return version
+    cur=db.execute('UPDATE deals SET product_key=?,version=version+1 WHERE id=? AND version=?',(key,deal,version))
+    if cur.rowcount!=1: raise ValueError('Stale deal')
+    db.execute("""INSERT INTO deal_terms VALUES (?,?,?) ON CONFLICT(deal_id)
+               DO UPDATE SET product_name=excluded.product_name,price_rub=excluded.price_rub""",(deal,name,price))
+    db.execute('INSERT INTO deal_term_events(deal_id,actor_id,product_key,product_name,price_rub) VALUES (?,?,?,?,?)',(deal,actor,key,name,price))
+    return version+1
+
+def add_payment(bot, deal, version, actor, amount, note):
+    db=bot.db
+    if type(amount) is not int or amount==0 or abs(amount)>MAX_RUB or not isinstance(note,str) or not note.strip() or len(note)>240:
+        raise ValueError('Invalid manual payment')
+    row=db.execute('SELECT version,stage FROM deals WHERE id=?',(deal,)).fetchone()
+    if not row or row[0]!=version: raise ValueError('Stale deal')
+    if amount<0 and actor not in bot.supervisors: raise PermissionError('Refund requires supervisor')
+    if amount>0 and row[1]=='lost': raise ValueError('Cannot record payment on lost deal')
+    terms=db.execute('SELECT price_rub FROM deal_terms WHERE deal_id=?',(deal,)).fetchone()
+    if not terms or not 0<=balance(db,deal)+amount<=terms[0]:
+        raise ValueError('Payment outside agreed amount')
+    cur=db.execute('UPDATE deals SET version=version+1 WHERE id=? AND version=?',(deal,version))
+    if cur.rowcount!=1: raise ValueError('Stale deal')
+    db.execute('INSERT INTO payment_entries(deal_id,actor_id,amount_rub,note) VALUES (?,?,?,?)',(deal,actor,amount,note.strip()))
+    return version+1
+
+def create_deal(bot, actor, client, direction, product):
+    db=bot.db
+    if type(client) is not int or client not in bot.testers or direction not in DIRECTIONS.values():
+        raise ValueError('Invalid client or direction')
+    profile=db.execute('SELECT owner_id FROM profiles WHERE client_id=?',(client,)).fetchone()
+    if not profile or (actor not in bot.supervisors and profile[0]!=actor):
+        raise PermissionError('Client not accessible')
+    key='' if product is None else str(product)
+    name,price=('',None) if product is None else product_for(db,product,direction)
+    old=db.execute("SELECT id FROM deals WHERE client_id=? AND direction=? AND product_key=? AND stage NOT IN ('won','lost')",(client,direction,key)).fetchone()
+    if old:return old[0]
+    deal=open_deal(db,client,direction,key,origin='operator')
+    sync_deal_owner(db,deal,client)
+    if price is not None:
+        db.execute('INSERT INTO deal_terms VALUES (?,?,?)',(deal,name,price))
+        db.execute('INSERT INTO deal_term_events(deal_id,actor_id,product_key,product_name,price_rub) VALUES (?,?,?,?,?)',(deal,actor,key,name,price))
+    return deal

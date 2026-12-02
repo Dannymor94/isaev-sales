@@ -1,0 +1,7 @@
+# Pilot commerce and quick replies
+
+- Catalog managed by supervisor; product direction immutable, archive rather than delete. No production prices seeded. Whole RUB, bounded at 100 million; no tax or payment processing. Catalog changes do not alter existing agreed deal price or name.
+- Operators may create an additional deal only for accessible allowlisted clients. Existing open deal with same direction/product is reused. Product selection is explicit; duplicate active products rejected. Catalog prices copied when creating a product deal; quote is separately agreed and may be changed on active deals. Product cannot change after any payment entry.
+- Payment ledger is append-only, manually recorded after confirming receipt, with a note. Negative entries are supervisor-only refunds/corrections. Net payment cannot exceed quote or fall below zero. Successful stage and payment status are separate. Lost deals accept refunds only; won deals can still record payment/refund. No automatic financial operation, no bank connection. Version checks block duplicate stale submissions. Do not equate manual entries with bank evidence.
+- Templates are built-in editable drafts in the UI for manual copying, not persisted or sent automatically. Catalog and templates available to authenticated operators. No real customer data.
+- Device UX and Telegram links require actual pilot verification. Frappe integration still pending; this is a thin pilot interface, not a new long-term CRM platform.
