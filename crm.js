@@ -37,6 +37,7 @@ function show(next,filters={}){
   openTab(next);run(load);
 }
 function openDeal(d){
+  view='list';
   show('deals-page',{direction:d.direction,search:String(d.client_id),id:d.id});
 }
 function cardFor(d,data){
@@ -61,7 +62,6 @@ function cardFor(d,data){
     body.append(el('p',d.price_rub===null?'Стоимость не указана':'Внесено '+money(d.paid_rub)+' · остаток '+money(d.balance_rub),'sub'));
     renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
-    if(d.next_action)body.append(el('p',d.next_action+' · '+d.due_date+(d.is_due?' · к выполнению':''),d.is_due?'due':'sub'));
     if(!closed){
       const task=el('details',undefined,'task');
       task.append(el('summary',d.next_action?'Изменить следующее действие':'Запланировать действие'));
@@ -209,7 +209,7 @@ async function renderInvites(){
   const data=await call('invitations');
   firstTouch.replaceChildren();
   const panel=el('details',undefined,'deal');
-  panel.open=false;panel.append(el('summary','Первые касания · '+data.counts.joined+' перешли в бот'));
+  panel.open=true;panel.append(el('summary','Первые касания · '+data.counts.joined+' перешли в бот'));
   panel.append(el('p','Только согласившиеся тестовые аккаунты. Отправка вручную из личного Telegram.','sub'));
   panel.append(el('p','Подготовлено: '+data.counts.prepared+' · Отмечено отправленными: '+data.counts.sent_recorded+' · Отказ: '+data.counts.declined,'sub'));
   const intro=el('textarea');intro.readOnly=true;intro.value=data.intro;intro.setAttribute('aria-label','Текст знакомства');panel.append(intro);

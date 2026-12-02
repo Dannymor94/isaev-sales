@@ -116,8 +116,10 @@ class Bot:
                 self.db.execute("UPDATE clients SET source=? WHERE id=? AND source=''",(source,uid))
             self.send(cid,WELCOME,reply_markup=KEYBOARD); return
         if cmd=='/menu': self.send(cid,'Выберите направление:',reply_markup=KEYBOARD); return
+        new_interest=False
         if txt in MENU:
             if txt in DIRECTIONS:
+                new_interest=not self.db.execute("SELECT 1 FROM deals WHERE client_id=? AND direction=? AND product_key='' AND stage NOT IN ('won','lost')",(uid,DIRECTIONS[txt])).fetchone()
                 deal=open_deal(self.db,uid,DIRECTIONS[txt])
                 sync_deal_owner(self.db,deal,uid)
                 self.db.execute('UPDATE clients SET interest=? WHERE id=?',(txt,uid))
@@ -129,6 +131,12 @@ class Bot:
             sync_deal_owner(self.db,deal,uid)
         if self.forum:
             thread=ensure_topic(self,uid)
+            if txt in MENU:
+                if new_interest or txt=='Написать ассистенту':
+                    note=self.send(self.admin_chat,('Интерес: '+txt) if new_interest else 'Клиент хочет пообщаться с ассистентом.',message_thread_id=thread)
+                    self.route(note['message_id'],uid,thread)
+                self.event(n,uid,'in',None,'menu')
+                return
             copied=self.delivery.send('copyMessage',chat_id=self.admin_chat,from_chat_id=cid,message_id=mid,message_thread_id=thread)
             self.route(copied['message_id'],uid,thread); self.event(n,uid,'in',None,'message')
             return
