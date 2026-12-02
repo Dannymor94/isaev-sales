@@ -40,7 +40,9 @@ async function fit(page,width){assert.ok(await page.evaluate(()=>document.docume
    await page.goto('http://127.0.0.1:'+server.address().port+'/crm');await ready(page);
    assert.equal(await page.locator('#home .metric').count(),4);await fit(page,width);
    assert.equal(await page.locator('#first-touch').isVisible(),false);
-   await tab(page,'deals-page');assert.equal(await page.locator('#deals .deal').count(),1);await fit(page,width);
+   await tab(page,'deals-page');assert.equal(await page.locator('#deals .deal').count(),1);assert.equal(await page.locator('#deals .column').count(),7);assert.equal(await page.locator('#deals .column[data-stage="new"] .deal').count(),1);assert.equal(await page.locator('#summary button[data-stage="won"]').count(),1);await fit(page,width);
+   await page.locator('#summary button[data-stage="awaiting_payment"]').click();await ready(page);assert.equal(await page.locator('#deals .deal').count(),0);
+   await page.locator('#filter-title').click();await page.locator('#reset-filters').click();await ready(page);assert.equal(await page.locator('#deals .deal').count(),1);assert.equal(await page.locator('#deals .column').count(),7);
    await page.getByRole('button',{name:'Канбан',exact:true}).click();await ready(page);
    assert.equal(await page.locator('#deals .column').count(),7);await fit(page,width);
    await page.getByRole('button',{name:'Таблица',exact:true}).click();await ready(page);
