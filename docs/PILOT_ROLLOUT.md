@@ -12,3 +12,5 @@ Current production/test Railway service remains on main. Never use real customer
 8. Remaining: real Railway restore/restart, mobile Telegram UI, Frappe integration, off-host automated backups, topic repair and unknown-delivery UI, full worker, localization review. No production authorization from offline tests.
 
 9. First-touch pilot: follow docs/FIRST_TOUCH.md with a second consenting test account. Check manual sent marker, bound link, join count, independent deal and refusal; no real outreach.
+
+10. Commerce pilot: create synthetic catalog item, open deal, quote, record partial/full payment and supervisor refund, verify stale edits fail; copy a response draft, no external payment calls. See docs/COMMERCE.md.

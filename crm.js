@@ -7,6 +7,9 @@ let stage='all', work='all';
 const allWork=document.getElementById('all-work'), dueWork=document.getElementById('due-work');
 const labels={general:'Общие обращения',tours:'Туры',consultations:'Консультации',books:'Книги',yoga:'Йога',new:'Новый',working:'В работе',offered:'Предложение',awaiting_payment:'Ожидает оплаты',won:'Успешно',lost:'Отказ',deferred:'Отложено'};
 let busy=false;
+let catalogData={products:[],templates:[]};
+const catalog=document.getElementById('catalog');
+const money=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:0}).format(n);
 const firstTouch=document.getElementById('first-touch');
 function el(tag,text,cls){const node=document.createElement(tag); if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
 async function call(op,extra={}){
@@ -32,7 +35,7 @@ function render(data){
   if(!data.deals.length){list.append(el('p','Нет доступных сделок.'));return;}
   for(const d of data.deals){
     const card=el('article',undefined,'deal');
-    card.append(el('h2',d.name),el('p',(d.username?'@'+d.username+' · ':'')+(labels[d.direction]||d.direction)+(d.product?' · '+d.product:''),'sub'));
+    card.append(el('h2',d.name),el('p',(d.username?'@'+d.username+' · ':'')+(labels[d.direction]||d.direction)+(d.product_name?' · '+d.product_name:''),'sub'));
     card.append(el('p','Сделка #'+d.id+' · '+(d.owner_id?'Назначена':'Без ответственного'),'sub'));
     const actions=el('div',undefined,'actions'), select=el('select');
     select.setAttribute('aria-label','Статус сделки '+d.id);
@@ -47,6 +50,8 @@ function render(data){
       button.addEventListener('click',()=>app.openTelegramLink(d.topic_url));actions.append(button);
     }
     card.append(actions);
+    card.append(el('p',d.price_rub===null?'Стоимость не указана':'Стоимость '+money(d.price_rub)+' · внесено '+money(d.paid_rub)+' · остаток '+money(d.balance_rub),'sub'));
+    renderCommerce(card,d,data);
     const closed=['won','lost'].includes(d.stage);
     if(d.next_action)card.append(el('p',d.next_action+' · '+d.due_date+(d.is_due?' · к выполнению':''),d.is_due?'due':'sub'));
     if(!closed){
@@ -70,6 +75,75 @@ function render(data){
     }
     list.append(card);
   }
+}
+function field(parent,title,type='text',value=''){
+  const label=el('label',title), input=el('input');input.type=type;input.value=value;
+  label.append(input);parent.append(label);return input;
+}
+function productSelect(parent,dir,current=''){
+  const select=el('select');select.setAttribute('aria-label','Продукт');
+  const none=el('option','Без конкретного продукта');none.value='';select.append(none);
+  for(const item of catalogData.products.filter(x=>x.direction===dir&&(x.active||String(x.id)===current))){
+    const o=el('option',item.name+' · '+money(item.price_rub)+(item.active?'':' (архив)'));o.value=String(item.id);select.append(o);
+  }
+  if(current&&![...select.options].some(o=>o.value===current)){const old=el('option','Прежний продукт');old.value=current;select.append(old);}
+  select.value=current;parent.append(select);return select;
+}
+function actionButton(parent,title,handler){
+  const b=el('button',title);b.type='button';b.addEventListener('click',handler);parent.append(b);return b;
+}
+function integer(input){return input.value.trim()===''?NaN:Number(input.value);}
+function renderCommerce(card,d,data){
+  const closed=['won','lost'].includes(d.stage);
+  if(!closed){
+    const terms=el('details',undefined,'task');terms.append(el('summary','Продукт и стоимость'));
+    const product=productSelect(terms,d.direction,d.product);
+    const price=field(terms,'Согласованная стоимость, ₽','number',d.price_rub??'');price.min=0;price.step=1;
+    product.addEventListener('change',()=>{const x=catalogData.products.find(x=>String(x.id)===product.value);if(x)price.value=x.price_rub;});
+    actionButton(terms,'Сохранить',()=>{const n=integer(price);if(!Number.isSafeInteger(n)||n<0){status.textContent='Укажите стоимость целыми рублями.';return;}run(async()=>{await call('quote',{id:d.id,version:d.version,product_id:product.value?Number(product.value):null,price_rub:n});await load();});});
+    card.append(terms);
+  }
+  if(d.price_rub!==null&&(d.stage!=='lost'||data.supervisor)){
+    const pay=el('details',undefined,'task');pay.append(el('summary','Зафиксировать оплату / возврат'));
+    const amount=field(pay,data.supervisor?'Сумма, ₽ (возврат со знаком минус)':'Получено, ₽','number');amount.step=1;
+    if(!data.supervisor)amount.min=1;
+    const note=field(pay,'Комментарий или номер подтверждения');note.maxLength=240;
+    actionButton(pay,'Записать вручную',()=>{const n=integer(amount);if(!Number.isSafeInteger(n)||!n||!note.value.trim()){status.textContent='Укажите сумму и подтверждение.';return;}if(!window.confirm('Записать '+money(n)+' в ручной учёт?'))return;run(async()=>{await call('payment',{id:d.id,version:d.version,amount_rub:n,note:note.value});await load();});});
+    card.append(pay);
+  }
+  const add=el('details',undefined,'task');add.append(el('summary','Новая сделка этого клиента'));
+  const dir=el('select');for(const v of ['tours','consultations','books','yoga']){const o=el('option',labels[v]);o.value=v;dir.append(o);}
+  add.append(dir);const container=el('div');add.append(container);let product;
+  const refreshProducts=()=>{container.replaceChildren();product=productSelect(container,dir.value);};dir.addEventListener('change',refreshProducts);refreshProducts();
+  actionButton(add,'Создать сделку',()=>run(async()=>{await call('deal_create',{client_id:d.client_id,direction:dir.value,product_id:product.value?Number(product.value):null});await load();}));
+  card.append(add);
+}
+function renderCatalog(data){
+  catalog.replaceChildren();
+  const panel=el('details',undefined,'deal');panel.append(el('summary','Каталог и быстрые ответы'));
+  const template=el('select');template.setAttribute('aria-label','Шаблон ответа');
+  for(const [i,t] of catalogData.templates.entries()){const o=el('option',t.name);o.value=String(i);template.append(o);}
+  const draft=el('textarea');draft.setAttribute('aria-label','Текст ответа');draft.value=catalogData.templates[0]?.text||'';
+  template.addEventListener('change',()=>{draft.value=catalogData.templates[Number(template.value)].text;});
+  panel.append(template,draft);
+  actionButton(panel,'Копировать ответ',async()=>{try{await navigator.clipboard.writeText(draft.value);status.textContent='Скопировано.';}catch{draft.focus();draft.select();status.textContent='Скопируйте выделенный текст.';}});
+  panel.append(el('h3','Услуги и продукты'));
+  for(const item of catalogData.products){
+    const row=el('div',undefined,'task');row.append(el('p',item.name+' · '+money(item.price_rub)+' · '+labels[item.direction]+(item.active?'':' · архив')));
+    if(data.supervisor){
+      const name=field(row,'Название','text',item.name),price=field(row,'Цена, ₽','number',item.price_rub);price.min=0;price.step=1;
+      actionButton(row,'Сохранить',()=>run(async()=>{await call('product_save',{id:item.id,version:item.version,direction:item.direction,name:name.value,price_rub:integer(price),active:item.active});await load();}));
+      actionButton(row,item.active?'В архив':'Восстановить',()=>run(async()=>{await call('product_save',{id:item.id,version:item.version,direction:item.direction,name:item.name,price_rub:item.price_rub,active:!item.active});await load();}));
+    }
+    panel.append(row);
+  }
+  if(data.supervisor){
+    const row=el('div',undefined,'task');row.append(el('p','Новый продукт'));
+    const dir=el('select');for(const v of ['tours','consultations','books','yoga']){const o=el('option',labels[v]);o.value=v;dir.append(o);}row.append(dir);
+    const name=field(row,'Название'),price=field(row,'Цена, ₽','number');price.min=0;price.step=1;
+    actionButton(row,'Добавить',()=>run(async()=>{await call('product_save',{direction:dir.value,name:name.value,price_rub:integer(price),active:true});await load();}));panel.append(row);
+  }
+  catalog.append(panel);
 }
 async function renderInvites(){
   const data=await call('invitations');
@@ -105,16 +179,17 @@ async function renderInvites(){
 }
 async function load(){
   const data=await call('list',{direction:direction.value,stage,search:search.value,work});
-  render(data);
+  catalogData=await call('catalog');
+  render(data);renderCatalog(data);
   if(data.supervisor)await renderInvites();
 }
 async function run(action){
   if(busy)return;
   busy=true;status.textContent='Загрузка…';
-  direction.disabled=true;search.disabled=true;refresh.disabled=true;for(const x of document.querySelectorAll('#deals select,#deals button,#deals input,#summary button,#work button,#first-touch button,#first-touch input,#first-touch select'))x.disabled=true;
+  direction.disabled=true;search.disabled=true;refresh.disabled=true;for(const x of document.querySelectorAll('#deals select,#deals button,#deals input,#summary button,#work button,#first-touch button,#first-touch input,#first-touch select,#catalog button,#catalog input,#catalog select'))x.disabled=true;
   try{await action();status.textContent='';}
-  catch(e){list.replaceChildren();summary.replaceChildren();firstTouch.replaceChildren();firstTouch.hidden=true;count.textContent='';status.textContent=e.message||'Ошибка';}
-  finally{busy=false;direction.disabled=false;search.disabled=false;refresh.disabled=false;for(const x of document.querySelectorAll('#deals select,#deals button,#deals input,#summary button,#work button,#first-touch button,#first-touch input,#first-touch select'))x.disabled=x.dataset.closed==='true';}
+  catch(e){catalog.replaceChildren();list.replaceChildren();summary.replaceChildren();firstTouch.replaceChildren();firstTouch.hidden=true;count.textContent='';status.textContent=e.message||'Ошибка';}
+  finally{busy=false;direction.disabled=false;search.disabled=false;refresh.disabled=false;for(const x of document.querySelectorAll('#deals select,#deals button,#deals input,#summary button,#work button,#first-touch button,#first-touch input,#first-touch select,#catalog button,#catalog input,#catalog select'))x.disabled=x.dataset.closed==='true';}
 }
 if(!app?.initData){status.textContent='Откройте реестр командой /crm в личном чате с ботом.';refresh.disabled=true;direction.disabled=true;search.disabled=true;allWork.disabled=true;dueWork.disabled=true;}
 else{app.ready();app.expand();allWork.addEventListener('click',()=>{work='all';stage='all';run(load);});dueWork.addEventListener('click',()=>{work='due';stage='all';run(load);});direction.addEventListener('change',()=>{stage='all';run(load);});search.addEventListener('change',()=>{stage='all';run(load);});refresh.addEventListener('click',()=>run(load));run(load);}

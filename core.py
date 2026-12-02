@@ -46,6 +46,25 @@ def migrate(db):
       id INTEGER PRIMARY KEY, deal_id INTEGER NOT NULL REFERENCES deals(id),
       old_direction TEXT NOT NULL, new_direction TEXT NOT NULL, actor_id INTEGER NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS catalog_products(
+      id INTEGER PRIMARY KEY, direction TEXT NOT NULL, name TEXT NOT NULL,
+      price_rub INTEGER NOT NULL CHECK(price_rub>=0), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+      version INTEGER NOT NULL DEFAULT 0, UNIQUE(direction,name));
+    CREATE TABLE IF NOT EXISTS catalog_events(
+      id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES catalog_products(id),
+      actor_id INTEGER NOT NULL, name TEXT NOT NULL, price_rub INTEGER NOT NULL, active INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS deal_terms(
+      deal_id INTEGER PRIMARY KEY REFERENCES deals(id), product_name TEXT NOT NULL,
+      price_rub INTEGER NOT NULL CHECK(price_rub>=0));
+    CREATE TABLE IF NOT EXISTS deal_term_events(
+      id INTEGER PRIMARY KEY, deal_id INTEGER NOT NULL REFERENCES deals(id), actor_id INTEGER NOT NULL,
+      product_key TEXT NOT NULL, product_name TEXT NOT NULL, price_rub INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS payment_entries(
+      id INTEGER PRIMARY KEY, deal_id INTEGER NOT NULL REFERENCES deals(id), actor_id INTEGER NOT NULL,
+      amount_rub INTEGER NOT NULL CHECK(amount_rub!=0), note TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS core_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     COMMIT;
     """)

@@ -10,6 +10,7 @@ from core import DIRECTIONS, DEAL_DIRECTIONS, STAGES, change_stage
 from topics import claim
 from sales import today, set_next_action, classify_general
 import first_touch
+import commerce
 
 
 def authenticate(init_data, token, admins, now=None):
@@ -55,15 +56,17 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
     records=[]
     counts={s:0 for s in STAGES}
     total=0
-    rows=bot.db.execute("""SELECT d.id,d.client_id,d.direction,d.product_key,d.stage,d.version,d.owner_id,p.display_name,p.username,p.owner_id,t.thread_id,p.version,a.action,a.due_date
+    rows=bot.db.execute("""SELECT d.id,d.client_id,d.direction,d.product_key,d.stage,d.version,d.owner_id,p.display_name,p.username,p.owner_id,t.thread_id,p.version,a.action,a.due_date,terms.product_name,terms.price_rub,COALESCE(pay.paid,0)
       FROM deals d JOIN profiles p ON p.client_id=d.client_id
       LEFT JOIN client_topics t ON t.client_id=d.client_id AND t.chat_id=? AND t.state='ready'
       LEFT JOIN deal_next_actions a ON a.deal_id=d.id
+      LEFT JOIN deal_terms terms ON terms.deal_id=d.id
+      LEFT JOIN (SELECT deal_id,SUM(amount_rub) AS paid FROM payment_entries GROUP BY deal_id) pay ON pay.deal_id=d.id
       WHERE (?='all' OR d.direction=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction))
-    for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due in rows:
+    for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid in rows:
         if client not in bot.testers: continue
         if actor not in bot.supervisors and (owner!=actor or client_owner!=actor): continue
-        haystack=f'{name} @{username} {client} {deal} {product}'.casefold()
+        haystack=f'{name} @{username} {client} {deal} {product_name or product}'.casefold()
         if query and query not in haystack: continue
         is_due=bool(due and due<=business_date and current not in ('won','lost'))
         due_count+=int(is_due)
@@ -75,7 +78,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
         link=None
         if bot.forum and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
-        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due))
+        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid))
     return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors}
 
 
@@ -84,6 +87,26 @@ def dispatch(bot, token, data):
     actor=authenticate(data.get('init_data'),token,bot.admins)
     op=data.get('op')
     if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'))
+    if op=='catalog':
+        return {'products':commerce.products(bot,actor),'templates':commerce.TEMPLATES}
+    if op=='product_save':
+        with bot.db:
+            iid=commerce.save_product(bot,actor,data)
+        return {'id':iid}
+    if op=='deal_create':
+        with bot.db:
+            iid=commerce.create_deal(bot,actor,data.get('client_id'),data.get('direction'),data.get('product_id'))
+        return {'id':iid}
+    if op in ('quote','payment'):
+        deal,version=data.get('id'),data.get('version')
+        if type(deal) is not int or type(version) is not int: raise ValueError('Invalid deal version')
+        visible_deal(bot,deal,actor)
+        with bot.db:
+            if op=='quote':
+                version=commerce.quote(bot.db,deal,version,actor,data.get('product_id'),data.get('price_rub'))
+            else:
+                version=commerce.add_payment(bot,deal,version,actor,data.get('amount_rub'),data.get('note'))
+        return {'version':version}
     if op=='invitations':
         return first_touch.registry(bot,actor)
     if op=='invite_prepare':
