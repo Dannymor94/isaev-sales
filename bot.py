@@ -99,8 +99,12 @@ class Bot:
             self.event(n,client,'out',uid,'reply'); self.send(cid,'Ответ отправлен.',**reply_args); return
         if chat.get('type')!='private' or cid!=uid: return
         if cmd=='/id': self.send(cid,f'Ваш Telegram ID: {uid}'); return
-        if cmd=='/crm' and uid in self.admins and getattr(self,'crm_url',None):
-            self.send(cid,'Открыть реестр сделок:',reply_markup={'inline_keyboard':[[{'text':'Продажи','web_app':{'url':self.crm_url}}]]}); return
+        if cmd=='/crm' and uid in self.admins:
+            if getattr(self,'crm_url',None):
+                self.send(cid,'Открыть реестр сделок:',reply_markup={'inline_keyboard':[[{'text':'Продажи','web_app':{'url':self.crm_url}}]]})
+            else:
+                self.send(cid,'CRM пока не включена.')
+            return
         if uid not in self.testers: self.send(cid,'Бот пока работает в закрытом тестовом режиме.'); return
         self.db.execute('INSERT OR IGNORE INTO clients(id) VALUES (?)',(uid,))
         save_profile(self.db,uid,sender)
@@ -129,7 +133,8 @@ class Bot:
             self.route(copied['message_id'],uid,thread); self.event(n,uid,'in',None,'message')
             return
         label=self.db.execute('SELECT source,interest FROM clients WHERE id=?',(uid,)).fetchone()
-        notice=self.send(self.admin_chat,f'Клиент #{uid}\nИсточник: {label[0] or "не указан"}\nИнтерес: {label[1] or "не указан"}\nОтветьте на это сообщение или на сообщение клиента.')
+        name=self.db.execute('SELECT display_name FROM profiles WHERE client_id=?',(uid,)).fetchone()[0]
+        notice=self.send(self.admin_chat,f'{name} · #{uid}\n{label[1] or "Общее обращение"}'+(f' · {label[0]}' if label[0] else '')+'\nОтветьте через Reply.')
         self.route(notice['message_id'],uid)
         copied=self.delivery.send('copyMessage',chat_id=self.admin_chat,from_chat_id=cid,message_id=mid)
         self.route(copied['message_id'],uid); self.event(n,uid,'in',None,'message')

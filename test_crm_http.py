@@ -73,6 +73,11 @@ class CRMHTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/crm','GET')[0],404)
         self.assertEqual(self.rpc('list')[0],404)
 
+    def test_query_on_static_routes(self):
+        self.assertEqual(self.request('/crm?utm_source=chatgpt.com','GET')[0],200)
+        self.assertEqual(self.request('/health?probe=1','GET')[0],200)
+        self.assertEqual(self.request('/crm/unknown?x=1','GET')[0],404)
+
     def test_request_constraints(self):
         self.assertEqual(self.request(data={'op':'list'},ctype='text/plain')[0],415)
         self.assertEqual(self.request(data={'padding':'x'*17000})[0],413)

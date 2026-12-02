@@ -40,10 +40,11 @@ def make_handler(bot, secret, crm_token=None):
             self.wfile.write(content)
 
         def do_GET(self):
-            if crm_token and self.path in ('/crm','/crm.js'):
-                filename,kind=('crm.html','text/html; charset=utf-8') if self.path=='/crm' else ('crm.js','application/javascript; charset=utf-8')
+            path=urlsplit(self.path).path
+            if crm_token and path in ('/crm','/crm.js'):
+                filename,kind=('crm.html','text/html; charset=utf-8') if path=='/crm' else ('crm.js','application/javascript; charset=utf-8')
                 return self.payload(200,Path(__file__).with_name(filename).read_bytes(),kind)
-            self.reply(200 if self.path == '/health' else 404)
+            self.reply(200 if path == '/health' else 404)
 
         def crm_request(self):
             if not crm_token: return self.reply(404)
