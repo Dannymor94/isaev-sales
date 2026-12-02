@@ -2,6 +2,7 @@
 import sqlite3
 
 DIRECTIONS = {'Туры и ретриты':'tours','Консультации':'consultations','Книги':'books','Йога и медитация':'yoga'}
+DEAL_DIRECTIONS = (*DIRECTIONS.values(), 'general')
 STAGES = ('new','working','offered','awaiting_payment','won','lost','deferred')
 
 
@@ -46,7 +47,7 @@ def migrate(db):
 
 
 def open_deal(db, client, direction, product='', origin='telegram'):
-    if direction not in DIRECTIONS.values():
+    if direction not in DEAL_DIRECTIONS:
         raise ValueError('Unknown direction')
     cur = db.execute("""INSERT OR IGNORE INTO deals(client_id,direction,product_key) VALUES (?,?,?)""",
                      (client,direction,product))
@@ -69,6 +70,8 @@ def change_stage(db, deal, expected_version, stage, actor, admins, *, unrestrict
         raise ValueError('Stale deal version')
     if row[0] == stage:
         return expected_version
+    if row[0] in ('won','lost'):
+        raise ValueError('Closed deal cannot be reopened; create a new deal')
     result = db.execute('UPDATE deals SET stage=?,version=version+1 WHERE id=? AND version=?',
                         (stage,deal,expected_version))
     if result.rowcount != 1:

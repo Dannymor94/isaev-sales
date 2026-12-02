@@ -55,7 +55,8 @@ def claim(db, client, actor, admins, supervisors, target=None):
         raise PermissionError('Client owned by another operator')
     if row[0]==target:
         return
-    db.execute('UPDATE profiles SET owner_id=?,version=version+1 WHERE client_id=? AND version=?',(target,client,row[1]))
+    changed=db.execute('UPDATE profiles SET owner_id=?,version=version+1 WHERE client_id=? AND version=?',(target,client,row[1]))
+    if changed.rowcount!=1: raise ValueError('Stale client owner version')
     db.execute('UPDATE deals SET owner_id=?,version=version+1 WHERE client_id=? AND stage NOT IN (\'won\',\'lost\') AND owner_id IS NOT ?',(target,client,target))
     db.execute('INSERT INTO ownership_events(client_id,actor_id,old_owner,new_owner) VALUES (?,?,?,?)',(client,actor,row[0],target))
 

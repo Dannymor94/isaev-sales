@@ -115,6 +115,10 @@ class Bot:
                 self.db.execute('UPDATE clients SET interest=? WHERE id=?',(txt,uid))
             self.send(cid,MENU[txt])
         if txt.startswith('/'): return
+        # First free-text enquiry is visible even without a menu selection.
+        if not self.db.execute('SELECT 1 FROM deals WHERE client_id=? LIMIT 1',(uid,)).fetchone():
+            deal=open_deal(self.db,uid,'general')
+            sync_deal_owner(self.db,deal,uid)
         if self.forum:
             thread=ensure_topic(self,uid)
             copied=self.delivery.send('copyMessage',chat_id=self.admin_chat,from_chat_id=cid,message_id=mid,message_thread_id=thread)
