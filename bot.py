@@ -2,6 +2,7 @@ import json, os, sqlite3, time, urllib.request, urllib.error, logging
 from pathlib import Path
 from core import DIRECTIONS, migrate, open_deal, remember_route, lookup_route, Delivery, recover_interrupted
 from topics import migrate_topics, save_profile, supervisor_ids, claim, sync_deal_owner, topic_client, ensure_topic
+from first_touch import migrate_invites, redeem, PREFIX
 
 MENU = {'Туры и ретриты':'Расскажите, какое путешествие вас интересует. Ассистент поможет узнать программу и условия.', 'Консультации':'Напишите, что хотели бы узнать о консультациях. Ассистент подскажет формат и доступное время.', 'Книги':'Напишите, какая книга или формат вас интересует. Ассистент поможет с заказом.', 'Йога и медитация':'Напишите, какая практика вас интересует. Ассистент подскажет расписание и условия.', 'Написать ассистенту':'Напишите ваш вопрос в этом чате. Ассистент ответит здесь.'}
 KEYBOARD = {'keyboard': [[{'text':x} for x in list(MENU)[i:i+2]] for i in range(0,len(MENU),2)],'resize_keyboard':True}
@@ -34,6 +35,7 @@ class Bot:
         ''')
         migrate(db)
         migrate_topics(db)
+        migrate_invites(db)
         recover_interrupted(db)
         self.forum=forum
         self.supervisors=supervisor_ids(admins,supervisors)
@@ -104,7 +106,9 @@ class Bot:
         save_profile(self.db,uid,sender)
         if cmd=='/start':
             source=txt.partition(' ')[2].strip()[:64]
-            if source and all(c.isascii() and (c.isalnum() or c in '-_') for c in source):
+            if source.startswith(PREFIX):
+                redeem(self,uid,source)
+            elif source and all(c.isascii() and (c.isalnum() or c in '-_') for c in source):
                 self.db.execute("UPDATE clients SET source=? WHERE id=? AND source=''",(source,uid))
             self.send(cid,WELCOME,reply_markup=KEYBOARD); return
         if cmd=='/menu': self.send(cid,'Выберите направление:',reply_markup=KEYBOARD); return

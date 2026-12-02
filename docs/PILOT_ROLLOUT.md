@@ -10,3 +10,5 @@ Current production/test Railway service remains on main. Never use real customer
 6. Enable CRM_ENABLED=1 only after rotation; /crm from authorized operator private chat opens Mini App. Validate device view on Android/iOS, search, direction/stage filters, Today, stage/next-action edits, chat links, expired authorization and non-admin rejection. Remove second tester after pilot if no longer needed.
 7. Rollback: disable flags first where applicable; stop new process before restoring verified pre-upgrade snapshot and old version. Preserve post-upgrade snapshot for reconciliation. Never run two consumers on one token, or delete pending Telegram updates indiscriminately.
 8. Remaining: real Railway restore/restart, mobile Telegram UI, Frappe integration, off-host automated backups, topic repair and unknown-delivery UI, full worker, localization review. No production authorization from offline tests.
+
+9. First-touch pilot: follow docs/FIRST_TOUCH.md with a second consenting test account. Check manual sent marker, bound link, join count, independent deal and refusal; no real outreach.

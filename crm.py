@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl
 from core import DIRECTIONS, DEAL_DIRECTIONS, STAGES, change_stage
 from topics import claim
 from sales import today, set_next_action, classify_general
+import first_touch
 
 
 def authenticate(init_data, token, admins, now=None):
@@ -83,6 +84,16 @@ def dispatch(bot, token, data):
     actor=authenticate(data.get('init_data'),token,bot.admins)
     op=data.get('op')
     if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'))
+    if op=='invitations':
+        return first_touch.registry(bot,actor)
+    if op=='invite_prepare':
+        with bot.db:
+            iid=first_touch.prepare(bot,actor,data.get('target_id'),data.get('source'),data.get('direction'),data.get('permission'))
+        return {'id':iid}
+    if op=='invite_mark':
+        with bot.db:
+            version=first_touch.mark(bot,actor,data.get('id'),data.get('version'),data.get('state'))
+        return {'version':version}
     if op=='stage':
         deal,version,stage=data.get('id'),data.get('version'),data.get('stage')
         if type(deal) is not int or type(version) is not int or stage not in STAGES: raise ValueError('Invalid stage operation')

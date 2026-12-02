@@ -112,7 +112,7 @@ def main():
     crm_token=os.environ['BOT_TOKEN'] if os.getenv('CRM_ENABLED')=='1' else None
     bot.crm_url=base.rstrip('/')+'/crm' if crm_token else None
     with HTTPServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret, crm_token)) as server:
-        api('getMe')
+        bot.bot_username=api('getMe')['username']
         current = api('getWebhookInfo').get('url')
         if current and current != url:
             raise SystemExit('Another webhook exists; refusing to replace it')
