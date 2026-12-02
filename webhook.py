@@ -9,11 +9,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 from bot import API, Bot, ids
+from crm import dispatch
 
 MAX_BODY = 2 * 1024 * 1024
 
 
-def make_handler(bot, secret):
+def make_handler(bot, secret, crm_token=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass  # no URLs, request data, or credentials in logs
@@ -23,10 +24,43 @@ def make_handler(bot, secret):
             self.send_header('Content-Length', '0')
             self.end_headers()
 
+        def payload(self, status, content, content_type):
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(content)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(content)
+
         def do_GET(self):
+            if crm_token and self.path in ('/crm','/crm.js'):
+                filename,kind=('crm.html','text/html; charset=utf-8') if self.path=='/crm' else ('crm.js','application/javascript; charset=utf-8')
+                return self.payload(200,Path(__file__).with_name(filename).read_bytes(),kind)
             self.reply(200 if self.path == '/health' else 404)
 
+        def crm_request(self):
+            if not crm_token: return self.reply(404)
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0<length<=16384: return self.reply(413)
+                if self.headers.get('Content-Type','').split(';')[0]!='application/json': return self.reply(415)
+                data=json.loads(self.rfile.read(length))
+                result=dispatch(bot,crm_token,data)
+            except PermissionError:
+                return self.reply(403)
+            except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
+                return self.reply(409)
+            except Exception:
+                bot.db.rollback()
+                logging.warning('CRM request failed')
+                return self.reply(503)
+            self.payload(200,json.dumps(result,ensure_ascii=False).encode(),'application/json; charset=utf-8')
+
         def do_POST(self):
+            if self.path == '/crm/api': return self.crm_request()
             if self.path != '/telegram/webhook':
                 return self.reply(404)
             supplied = self.headers.get('X-Telegram-Bot-Api-Secret-Token', '')
@@ -68,8 +102,12 @@ def main():
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)
     api = API(os.environ['BOT_TOKEN'])
-    bot = Bot(api, db, chat, admins, testers)
-    with HTTPServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret)) as server:
+    bot = Bot(api, db, chat, admins, testers, forum=os.getenv('FORUM_MODE')=='1', supervisors=ids('SUPERVISOR_IDS') if 'SUPERVISOR_IDS' in os.environ else None)
+    if bot.forum and not api('getChat',chat_id=chat).get('is_forum'):
+        raise SystemExit('FORUM_MODE requires a forum supergroup')
+    crm_token=os.environ['BOT_TOKEN'] if os.getenv('CRM_ENABLED')=='1' else None
+    bot.crm_url=base.rstrip('/')+'/crm' if crm_token else None
+    with HTTPServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret, crm_token)) as server:
         api('getMe')
         current = api('getWebhookInfo').get('url')
         if current and current != url:

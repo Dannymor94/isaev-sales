@@ -97,6 +97,8 @@ class Bot:
             self.event(n,client,'out',uid,'reply'); self.send(cid,'Ответ отправлен.',**reply_args); return
         if chat.get('type')!='private' or cid!=uid: return
         if cmd=='/id': self.send(cid,f'Ваш Telegram ID: {uid}'); return
+        if cmd=='/crm' and uid in self.admins and getattr(self,'crm_url',None):
+            self.send(cid,'Открыть реестр сделок:',reply_markup={'inline_keyboard':[[{'text':'Продажи','web_app':{'url':self.crm_url}}]]}); return
         if uid not in self.testers: self.send(cid,'Бот пока работает в закрытом тестовом режиме.'); return
         self.db.execute('INSERT OR IGNORE INTO clients(id) VALUES (?)',(uid,))
         save_profile(self.db,uid,sender)

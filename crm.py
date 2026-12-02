@@ -73,10 +73,12 @@ def dispatch(bot, token, data):
             version=change_stage(bot.db,deal,version,stage,actor,bot.admins,unrestricted=actor in bot.supervisors)
         return {'version':version}
     if op=='assign':
-        deal,target=data.get('id'),data.get('operator_id')
-        if type(deal) is not int or type(target) is not int or actor not in bot.supervisors:
+        deal,target,version=data.get('id'),data.get('operator_id'),data.get('version')
+        if type(deal) is not int or type(target) is not int or type(version) is not int or actor not in bot.supervisors:
             raise PermissionError('Assignment not allowed')
         row=visible_deal(bot,deal,actor)
-        with bot.db: claim(bot.db,row[0],actor,bot.admins,bot.supervisors,target)
+        with bot.db:
+            if bot.db.execute('SELECT version FROM deals WHERE id=?',(deal,)).fetchone()[0]!=version: raise ValueError('Stale deal version')
+            claim(bot.db,row[0],actor,bot.admins,bot.supervisors,target)
         return {'ok':True}
     raise ValueError('Unknown operation')
