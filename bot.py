@@ -17,11 +17,13 @@ class API:
         url=f'https://api.telegram.org/bot{self.token}/{method}'
         req=urllib.request.Request(url, data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
         try:
-            with urllib.request.urlopen(req,timeout=45) as response: result=json.load(response)
+            with urllib.request.urlopen(req,timeout=8 if method=='editMessageText' else 45) as response: result=json.load(response)
         except urllib.error.HTTPError as e:
             # Never log URL or token. Telegram may return a retry hint.
             result=json.loads(e.read())
         if not result.get('ok'):
+            if method=='editMessageText' and result.get('error_code')==400 and str(result.get('description','')).startswith('Bad Request: message is not modified'):
+                return True
             raise RuntimeError(f'Telegram {method}: error {result.get("error_code","unknown")}')
         return result['result']
 
