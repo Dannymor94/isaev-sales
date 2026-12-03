@@ -15,10 +15,11 @@ def ids(name):
 class API:
     def __init__(self, token): self.token=token
     def __call__(self, method, **data):
+        timeout=data.pop('_timeout',None)
         url=f'https://api.telegram.org/bot{self.token}/{method}'
         req=urllib.request.Request(url, data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
         try:
-            with urllib.request.urlopen(req,timeout=8 if method in ('editMessageText','setChatMenuButton','pinChatMessage') else 45) as response: result=json.load(response)
+            with urllib.request.urlopen(req,timeout=timeout if timeout is not None else (8 if method in ('editMessageText','setChatMenuButton','pinChatMessage') else 45)) as response: result=json.load(response)
         except urllib.error.HTTPError as e:
             # Never log URL or token. Telegram may return a retry hint.
             result=json.loads(e.read())

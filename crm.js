@@ -16,7 +16,7 @@ let busy=false, expired=false, dragged=null, queueOnly=false;
 const incidentsPage=document.getElementById('incidents');
 const shortStages={new:'Новый',working:'В работе',offered:'Предл.',awaiting_payment:'К оплате',won:'Успешно',deferred:'Отложено',lost:'Отказ'};
 const reauth=document.getElementById('reauth'), reopen=document.getElementById('reopen');
-let catalogData={products:[],templates:[]};
+let catalogData={products:[],templates:[],preferences:{}};
 const catalog=document.getElementById('catalog');
 const money=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:0}).format(n);
 const firstTouch=document.getElementById('first-touch');
@@ -64,6 +64,7 @@ function cardFor(d,data){
     const head=el('div',undefined,'deal-head'), names=el('div');
     names.append(el('h2',d.name));const dirTag=el('span',labels[d.direction]||d.direction,'direction-tag');dirTag.dataset.direction=d.direction;names.append(dirTag);if(d.product_name)names.append(el('p',d.product_name,'sub'));head.append(names,el('span',d.price_rub===null?'—':money(d.price_rub),'amount'));card.append(head);
     // The stage select is the single status control; its border follows the stage.
+    if(d.followup_due)card.append(el('p',(d.followup_ready?'Черновик готов · ':'Черновик · ')+d.followup_due.replace('T',' ')+' МСК',d.followup_ready?'due':'sub'));
     if(d.next_action)card.append(el('p',d.next_action+' · '+d.due_date,d.is_due?'due':'sub'));
     const actions=el('div',undefined,'actions'), select=el('select');
     select.setAttribute('aria-label','Статус сделки '+d.id);
@@ -86,6 +87,7 @@ function cardFor(d,data){
     body.append(el('p',d.owner_id?'Ответственный назначен':'Без ответственного','sub'));
     body.append(el('p',d.price_rub===null?'Стоимость не указана':'Внесено '+money(d.paid_rub)+' · остаток '+money(d.balance_rub),'sub'));
     if(catalogData.templates.length)renderQuickReplies(body);
+    if(d.followup_due||!['won','lost'].includes(d.stage))renderFollowup(body,d,data);
     renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
     if(!closed){
@@ -113,7 +115,7 @@ function cardFor(d,data){
 function render(data){
   list.replaceChildren();summary.replaceChildren();list.className='';
   boardHint.hidden=view!=='kanban';
-  const activeFilters=[exactDeal?'Выбранная сделка':null,direction.value!=='all'?labels[direction.value]:null,stage!=='all'?labels[stage]:null,search.value?'Поиск':null,work==='due'?'Сегодня и просрочено':work==='today'?'Сегодня':work==='overdue'?'Просрочено':null].filter(Boolean);
+  const activeFilters=[exactDeal?'Выбранная сделка':null,direction.value!=='all'?labels[direction.value]:null,stage!=='all'?labels[stage]:null,search.value?'Поиск':null,work==='due'?'Сегодня и просрочено':work==='today'?'Сегодня':work==='overdue'?'Просрочено':work==='followup'?'Черновики к сроку':null].filter(Boolean);
   filterTitle.textContent=filterBox.open?(activeFilters.length?'Фильтры: '+activeFilters.join(' · '):'Фильтры и поиск'):(activeFilters.length?'Фильтры · '+activeFilters.length:'Фильтры');filterTitle.title=activeFilters.join(' · ');
   allWork.setAttribute('aria-pressed',String(work==='all'));dueWork.setAttribute('aria-pressed',String(work!=='all'));dueWork.textContent=(work==='overdue'?'Просрочено · '+data.overdue_count:'Сегодня · '+Math.max(0,data.due_count-data.overdue_count));
   stageFilter.replaceChildren();for(const s of ['all',...data.stages]){const opt=el('option',s==='all'?'Все стадии':labels[s]);opt.value=s;stageFilter.append(opt);}stageFilter.value=stage;
@@ -176,6 +178,7 @@ function renderHome(data,due,queue,incidents){
     const alert=el('div',undefined,'panel workday-alert');alert.append(el('strong','Требуют проверки: '+incidents.total),el('p','Есть операции с неподтверждённым результатом. Не отправляйте их повторно вслепую.','sub'));
     actionButton(alert,'Проверить доставку',()=>show('more'));page.append(alert);
   }
+  if(data.followup_due_count)actionButton(page,'Черновики к сроку · '+data.followup_due_count,()=>show('deals-page',{work:'followup'}));
   page.append(el('h2','Ждут ответа','workday-title'));renderQueue(page,queue,5);
   if(queue.total>5)actionButton(page,'Все ожидающие',()=>show('dialogs',{queue:true}));
   page.append(el('h2','Задачи к выполнению','workday-title'));
@@ -227,12 +230,41 @@ function actionButton(parent,title,handler){
   const b=el('button',title);b.type='button';b.addEventListener('click',handler);parent.append(b);return b;
 }
 function integer(input){return input.value.trim()===''?NaN:Number(input.value);}
+function signedText(text){
+  const signature=catalogData.preferences?.signature;
+  return signature?text+'\n\n'+signature:text;
+}
+function renderFollowup(parent,d,data){
+  const closed=['won','lost'].includes(d.stage);
+  const panel=el('details',undefined,'task');panel.append(el('summary',d.followup_due?'Запланированный черновик':'Запланировать сообщение'));
+  panel.append(el('p','Время по Москве. Сообщение не отправляется автоматически.','sub'));
+  const time=el('input');time.type='datetime-local';time.setAttribute('aria-label','Дата и время касания');time.value=d.followup_due||data.now_local||'';
+  const text=el('textarea');text.maxLength=3000;text.setAttribute('aria-label','Черновик касания');text.value=d.followup_text||'';
+  panel.append(time,text);
+  if(!closed){
+    actionButton(panel,'Вставить шаблон',()=>{if(!text.value.trim()&&catalogData.templates.length)text.value=signedText(catalogData.templates[0].text);});
+    actionButton(panel,'Сохранить черновик',()=>{if(!text.value.trim()||!time.value){status.textContent='Укажите текст и время.';return;}run(async()=>{await call('followup_save',{id:d.id,version:d.version,text:text.value,due_at:time.value});expanded=d.id;await load();});});
+    if(d.followup_due){
+      actionButton(panel,'Копировать сохранённый текст',async()=>{try{await navigator.clipboard.writeText(d.followup_text);status.textContent='Скопировано. Отправьте вручную в Telegram.';}catch{ text.value=d.followup_text;text.focus();text.select();status.textContent='Скопируйте выделенный текст.';}});
+      actionButton(panel,'Отметить отправленным',()=>{if(window.confirm('Вы уже отправили сохранённый текст клиенту вручную?'))run(async()=>{await call('followup_finish',{id:d.id,version:d.version,kind:'sent_recorded'});await load();});});
+    }
+  }else{time.readOnly=true;text.readOnly=true;}
+  if(d.followup_due)actionButton(panel,'Отменить черновик',()=>{if(window.confirm('Удалить запланированный черновик?'))run(async()=>{await call('followup_finish',{id:d.id,version:d.version,kind:'cancelled'});await load();});});
+  parent.append(panel);
+}
+function renderPreferences(parent,prefs){
+  const panel=el('details',undefined,'panel');panel.append(el('summary','Моя подпись и напоминания'));
+  const label=el('label','Подпись для шаблонов'), signature=el('input');signature.maxLength=120;signature.value=prefs.signature||'';label.append(signature);
+  const opt=el('label','Получать личную сводку в Telegram'),check=el('input');check.type='checkbox';check.checked=Boolean(prefs.reminders);opt.prepend(check);
+  panel.append(label,opt,el('p',prefs.reminder_service?'Одна сводка в день с 09:00 до 20:00 МСК, если есть задачи.':'Сервис напоминаний на сервере выключен. Настройка сохранится.','sub'));
+  actionButton(panel,'Сохранить настройки',()=>run(async()=>{await call('preferences_save',{signature:signature.value,reminders:check.checked});await load();}));parent.append(panel);
+}
 function renderQuickReplies(parent){
   const panel=el('details',undefined,'task');panel.append(el('summary','Быстрые ответы'));
   const select=el('select');select.setAttribute('aria-label','Выбрать быстрый ответ');
   for(const [i,t] of catalogData.templates.entries()){const o=el('option',t.name);o.value=String(i);select.append(o);}
-  const draft=el('textarea');draft.setAttribute('aria-label','Черновик быстрого ответа');draft.value=catalogData.templates[0].text;
-  select.addEventListener('change',()=>{draft.value=catalogData.templates[Number(select.value)].text;});
+  const draft=el('textarea');draft.setAttribute('aria-label','Черновик быстрого ответа');draft.value=signedText(catalogData.templates[0].text);
+  select.addEventListener('change',()=>{draft.value=signedText(catalogData.templates[Number(select.value)].text);});
   panel.append(select,draft);
   actionButton(panel,'Копировать ответ',async()=>{try{await navigator.clipboard.writeText(draft.value);status.textContent='Ответ скопирован. Вставьте в Telegram через Reply или /send.';}catch{draft.focus();draft.select();status.textContent='Скопируйте выделенный текст.';}});
   parent.append(panel);
@@ -331,7 +363,7 @@ async function load(){
   if(requested==='home'){const due=await call('list',{work:'due'}),queue=await call('reply_queue');renderHome(data,due,queue,data.supervisor?await call('incidents'):null);}
   else if(requested==='dialogs')renderClients(data,true,await call('reply_queue'));
   else if(requested==='contacts'){renderClients(data,false);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();}
-  else if(requested==='more'){incidentsPage.replaceChildren();incidentsPage.hidden=true;if(data.supervisor)renderIncidents(await call('incidents'));catalogData=await call('catalog');renderCatalog(data);}
+  else if(requested==='more'){incidentsPage.replaceChildren();incidentsPage.hidden=true;if(data.supervisor)renderIncidents(await call('incidents'));catalogData=await call('catalog');renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});}
 }
 async function run(action){
   if(busy||expired)return;

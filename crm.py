@@ -54,13 +54,15 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
     if direction!='all' and direction not in DEAL_DIRECTIONS: raise ValueError('Unknown direction')
     if stage!='all' and stage not in STAGES: raise ValueError('Unknown stage')
     if not isinstance(search,str) or len(search)>120: raise ValueError('Invalid search')
-    if work not in ('all','due','today','overdue'): raise ValueError('Invalid work filter')
+    if work not in ('all','due','today','overdue','followup'): raise ValueError('Invalid work filter')
     if deal_id is not None:
         if type(deal_id) is not int or deal_id<=0:raise ValueError('Invalid deal ID')
         visible_deal(bot,deal_id,actor)
     business_date=today()
     due_count=0
     overdue_count=0
+    followup_due_count=0
+    now_local=stable.business_now().isoformat(timespec='minutes')[:16]
     potential=0
     paid_total=0
     unknown_price=0
@@ -68,19 +70,23 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
     records=[]
     counts={s:0 for s in STAGES}
     total=0
-    rows=bot.db.execute("""SELECT d.id,d.client_id,d.direction,d.product_key,d.stage,d.version,d.owner_id,p.display_name,p.username,p.owner_id,t.thread_id,p.version,a.action,a.due_date,terms.product_name,terms.price_rub,COALESCE(pay.paid,0)
+    rows=bot.db.execute("""SELECT d.id,d.client_id,d.direction,d.product_key,d.stage,d.version,d.owner_id,p.display_name,p.username,p.owner_id,t.thread_id,p.version,a.action,a.due_date,terms.product_name,terms.price_rub,COALESCE(pay.paid,0),fd.text,fd.due_at
       FROM deals d JOIN profiles p ON p.client_id=d.client_id
       LEFT JOIN client_topics t ON t.client_id=d.client_id AND t.chat_id=? AND t.state='ready'
       LEFT JOIN deal_next_actions a ON a.deal_id=d.id
       LEFT JOIN deal_terms terms ON terms.deal_id=d.id
+      LEFT JOIN followup_drafts fd ON fd.deal_id=d.id
       LEFT JOIN (SELECT deal_id,SUM(amount_rub) AS paid FROM payment_entries GROUP BY deal_id) pay ON pay.deal_id=d.id
       WHERE (?='all' OR d.direction=?) AND (? IS NULL OR d.id=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction,deal_id,deal_id))
-    for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid in rows:
+    for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid,draft,draft_due in rows:
         if client not in bot.testers: continue
         if actor not in bot.supervisors and (owner!=actor or client_owner!=actor): continue
         haystack=f'{name} @{username} {client} {deal} {product_name or product}'.casefold()
         if query and query not in haystack: continue
         is_due=bool(due and due<=business_date and current not in ('won','lost'))
+        draft_ready=bool(draft_due and draft_due<=now_local and current not in ('won','lost'))
+        followup_due_count+=int(draft_ready)
+        if work=='followup' and not draft_ready:continue
         due_count+=int(is_due)
         overdue=bool(is_due and due<business_date)
         overdue_count+=int(overdue)
@@ -98,8 +104,8 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
         link=None
         if bot.forum and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
-        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid))
-    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor}
+        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid,followup_text=draft or '',followup_due=draft_due or '',followup_ready=draft_ready))
+    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'followup_due_count':followup_due_count,'now_local':now_local,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor}
 
 
 def dispatch(bot, token, data):
@@ -111,8 +117,17 @@ def dispatch(bot, token, data):
     if op=='reply_review': return stable.review_reply(bot,actor,data.get('client_id'),data.get('update_id'),data.get('note'))
     if op=='incidents': return stable.incidents(bot,actor)
     if op=='incident_review': return stable.review_incident(bot,actor,data.get('id'),data.get('note'))
+    if op=='preferences': return stable.preferences(bot,actor)
+    if op=='preferences_save': return stable.save_preferences(bot,actor,data.get('signature'),data.get('reminders'))
+    if op in ('followup_save','followup_finish'):
+        deal,version=data.get('id'),data.get('version')
+        if type(deal) is not int or type(version) is not int:raise ValueError('Invalid deal version')
+        visible_deal(bot,deal,actor)
+        if op=='followup_save':version=stable.save_followup(bot,actor,deal,version,data.get('text'),data.get('due_at'))
+        else:version=stable.finish_followup(bot,actor,deal,version,data.get('kind'))
+        return {'version':version}
     if op=='catalog':
-        return {'products':commerce.products(bot,actor),'templates':commerce.TEMPLATES}
+        return {'products':commerce.products(bot,actor),'templates':commerce.TEMPLATES,'preferences':stable.preferences(bot,actor)}
     if op=='product_save':
         with bot.db:
             iid=commerce.save_product(bot,actor,data)

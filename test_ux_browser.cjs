@@ -16,12 +16,13 @@ const server=http.createServer((req,res)=>{
    if(q.op==='list'){
     const counts=Object.fromEntries(stages.map(s=>[s,Number(s===deal.stage)]));
     const visible=(!q.deal_id||q.deal_id===deal.id)&&(!q.stage||q.stage==='all'||q.stage===deal.stage)&&(!q.direction||q.direction==='all'||q.direction===deal.direction);
-    out={deals:visible?[deal]:[],limit:500,total:Number(visible),counts,stages,due_count:1,overdue_count:0,today:'2026-12-03',supervisor:true,actor_id:1,potential_rub:33000,paid_total_rub:5000,unknown_price:0};
+    out={deals:visible?[deal]:[],limit:500,total:Number(visible),counts,stages,due_count:1,overdue_count:0,followup_due_count:0,now_local:'2026-12-03T12:00',today:'2026-12-03',supervisor:true,actor_id:1,potential_rub:33000,paid_total_rub:5000,unknown_price:0};
    }else if(q.op==='reply_queue')out={total:1,clients:[{client_id:2,name:deal.name,delivered:true,waiting_minutes:12,topic_url:deal.topic_url}]};
    else if(q.op==='incidents')out={total:1,items:[{id:99,client:deal.name,direction:'in',created_at:'2026-12-03 00:00:00',methods:'copyMessage'}]};
-   else if(q.op==='catalog')out={products:[],templates:[{name:'Приветствие',text:'Тестовый ответ'}]};
+   else if(q.op==='catalog')out={products:[],templates:[{name:'Приветствие',text:'Тестовый ответ'}],preferences:{signature:'Ассистент',reminders:false,reminder_service:false}};
    else if(q.op==='invitations')out={invitations:[],counts:{joined:0,prepared:0,sent_recorded:0,declined:0},intro:'Тестовое приглашение'};
    else if(q.op==='assign'){assert.equal(q.operator_id,1);assert.equal(q.version,deal.version);deal={...deal,owner_id:1,version:deal.version+1,profile_version:deal.profile_version+1};out={ok:true};}
+   else if(q.op==='followup_save'){assert.equal(q.version,deal.version);deal={...deal,followup_text:q.text,followup_due:q.due_at,version:deal.version+1};out={version:deal.version};}
    else if(q.op==='stage'){assert.equal(q.version,deal.version);deal={...deal,stage:q.stage,version:deal.version+1};out={version:deal.version};}
    else{res.statusCode=409;return res.end();}
    res.setHeader('content-type','application/json');res.end(JSON.stringify(out));
@@ -59,7 +60,7 @@ async function fit(page,width){assert.ok(await page.evaluate(()=>document.docume
    assert.equal(await page.evaluate(()=>window.__opened),sample.topic_url);await fit(page,width);
    await tab(page,'contacts');assert.equal(await page.locator('#first-touch').isVisible(),true);await fit(page,width);
    await tab(page,'more');assert.equal(await page.getByLabel('Текст ответа').isVisible(),true);await fit(page,width);
-   await page.goto('http://127.0.0.1:'+server.address().port+'/crm?deal=1');await ready(page);assert.equal(await page.locator('#deals .detail-box').evaluate(x=>x.open),true);assert.equal(await page.getByLabel('Черновик быстрого ответа').count(),1);
+   await page.goto('http://127.0.0.1:'+server.address().port+'/crm?deal=1');await ready(page);assert.equal(await page.locator('#deals .detail-box').evaluate(x=>x.open),true);assert.equal(await page.getByLabel('Черновик быстрого ответа').count(),1);await page.getByText('Запланировать сообщение',{exact:true}).click();await page.getByLabel('Черновик касания').fill('Test draft');await page.getByRole('button',{name:'Сохранить черновик'}).click();await ready(page);assert.equal(deal.followup_text,'Test draft');
    rejectAuth=true;await page.locator('#refresh').click();await page.locator('#reauth').waitFor({state:'visible'});assert.equal(await page.locator('nav').isVisible(),false);assert.equal(await page.locator('#deals .deal').count(),0);rejectAuth=false;
    assert.deepEqual(errors,[]);await page.close();console.log('PASS '+width+'px');
   }
