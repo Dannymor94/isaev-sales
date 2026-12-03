@@ -112,9 +112,9 @@ function cardFor(d,data){
 function render(data){
   list.replaceChildren();summary.replaceChildren();list.className='';
   boardHint.hidden=view!=='kanban';
-  const activeFilters=[direction.value!=='all'?labels[direction.value]:null,stage!=='all'?labels[stage]:null,search.value?'Поиск':null,work==='due'?'Сегодня и просрочено':work==='overdue'?'Просрочено':null].filter(Boolean);
+  const activeFilters=[direction.value!=='all'?labels[direction.value]:null,stage!=='all'?labels[stage]:null,search.value?'Поиск':null,work==='due'?'Сегодня и просрочено':work==='today'?'Сегодня':work==='overdue'?'Просрочено':null].filter(Boolean);
   filterTitle.textContent=filterBox.open?(activeFilters.length?'Фильтры: '+activeFilters.join(' · '):'Фильтры и поиск'):(activeFilters.length?'Фильтры · '+activeFilters.length:'Фильтры');filterTitle.title=activeFilters.join(' · ');
-  allWork.setAttribute('aria-pressed',String(work==='all'));dueWork.setAttribute('aria-pressed',String(work!=='all'));dueWork.textContent=(work==='overdue'?'Просрочено · '+data.overdue_count:'Сегодня · '+data.due_count);
+  allWork.setAttribute('aria-pressed',String(work==='all'));dueWork.setAttribute('aria-pressed',String(work!=='all'));dueWork.textContent=(work==='overdue'?'Просрочено · '+data.overdue_count:'Сегодня · '+Math.max(0,data.due_count-data.overdue_count));
   stageFilter.replaceChildren();for(const s of ['all',...data.stages]){const opt=el('option',s==='all'?'Все стадии':labels[s]);opt.value=s;stageFilter.append(opt);}stageFilter.value=stage;
   for(const b of document.querySelectorAll('#views button'))b.setAttribute('aria-pressed',String(b.dataset.view===view));
   const total=Object.values(data.counts).reduce((a,b)=>a+b,0);
@@ -150,6 +150,12 @@ function renderQueue(parent,queue,limit=500){
     miniRow(parent,q,q.delivered?'Ждёт ответа':'Доставка требует проверки',()=>openQueued(q));
     parent.lastElementChild.classList.add('queue-row');
     if(!q.delivered)parent.lastElementChild.classList.add('pending-delivery');
+    if(queueOnly&&Number.isInteger(q.update_id)){
+      const details=el('details',undefined,'task');details.append(el('summary','Отметить вручную'));
+      details.append(el('p','Только если вы уже ответили другим способом или проверили, что ответ не требуется. Сообщение не отправляется.','sub'));
+      const note=el('input');note.maxLength=240;note.placeholder='Причина';note.setAttribute('aria-label','Причина закрытия ожидания '+q.client_id);details.append(note);
+      actionButton(details,'Закрыть ожидание',()=>{if(!note.value.trim()){status.textContent='Укажите причину.';return;}run(async()=>{await call('reply_review',{client_id:q.client_id,update_id:q.update_id,note:note.value});await load();});});parent.append(details);
+    }
   }
   if(!queue.total)parent.append(el('p','Нет новых обращений без ответа.','empty'));
 }
@@ -158,7 +164,7 @@ function renderHome(data,due,queue,incidents){
   const metrics=el('div',undefined,'metrics workday-metrics');
   for(const [name,n,color,fn] of [
     ['Ждут ответа',queue.total,'new',()=>show('dialogs',{queue:true})],
-    ['Задачи сегодня',Math.max(0,data.due_count-data.overdue_count),'working',()=>show('deals-page',{work:'due'})],
+    ['Задачи сегодня',Math.max(0,data.due_count-data.overdue_count),'working',()=>show('deals-page',{work:'today'})],
     ['Просрочено',data.overdue_count,'lost',()=>show('deals-page',{work:'overdue'})],
     ['К оплате',data.counts.awaiting_payment,'awaiting_payment',()=>show('deals-page',{stage:'awaiting_payment'})]]){
     const b=el('button',undefined,'metric');b.dataset.stage=color;b.type='button';b.append(el('span',name),el('b',String(n)));b.addEventListener('click',fn);metrics.append(b);
@@ -330,7 +336,7 @@ else{
  for(const b of document.querySelectorAll('nav button'))b.addEventListener('click',()=>show(b.dataset.tab));
  for(const b of document.querySelectorAll('#views button'))b.addEventListener('click',()=>{view=b.dataset.view;run(load);});
  resetFilters.addEventListener('click',()=>{stage='all';work='all';direction.value='all';search.value='';expanded=null;filterBox.open=false;run(load);});
- allWork.addEventListener('click',()=>{work='all';stage='all';run(load);});dueWork.addEventListener('click',()=>{work='due';stage='all';run(load);});
+ allWork.addEventListener('click',()=>{work='all';stage='all';run(load);});dueWork.addEventListener('click',()=>{work='today';stage='all';run(load);});
  direction.addEventListener('change',()=>{stage='all';run(load);});stageFilter.addEventListener('change',()=>{stage=stageFilter.value;run(load);});
  search.addEventListener('change',()=>{stage='all';run(load);});refresh.addEventListener('click',()=>run(load));run(load);
 }

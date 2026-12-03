@@ -83,8 +83,22 @@ class StableTests(unittest.TestCase):
         self.msg(2,2,'/crm')
         self.assertEqual([k['chat_id'] for m,k in self.calls if m=='setChatMenuButton'],[1])
 
+    def test_manual_review_requires_current_item_and_permission(self):
+        self.msg(1,2,'Hi')
+        self.msg(2,2,'New message')
+        with self.assertRaises(PermissionError):
+            self.call('reply_review',actor=4,client_id=2,update_id=2,note='checked')
+        with self.assertRaises(ValueError):
+            self.call('reply_review',client_id=2,update_id=1,note='checked')
+        before=len(self.calls)
+        self.call('reply_review',client_id=2,update_id=2,note='Answered elsewhere')
+        self.assertIsNone(self.pending(2))
+        self.assertEqual(self.db.execute('SELECT note FROM reply_reviews').fetchone()[0],'Answered elsewhere')
+        self.assertEqual(len(self.calls),before)
+
     def test_overdue_scope(self):
         self.msg(1,2,'Hi');d=self.call('list')['deals'][0]
         self.call('next_action',id=d['id'],version=d['version'],action='Call',due_date='2000-01-01')
         self.assertEqual(self.call('list')['overdue_count'],1)
         self.assertEqual(self.call('list',work='overdue')['total'],1)
+        self.assertEqual(self.call('list',work='today')['total'],0)

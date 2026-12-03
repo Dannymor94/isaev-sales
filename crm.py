@@ -54,7 +54,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
     if direction!='all' and direction not in DEAL_DIRECTIONS: raise ValueError('Unknown direction')
     if stage!='all' and stage not in STAGES: raise ValueError('Unknown stage')
     if not isinstance(search,str) or len(search)>120: raise ValueError('Invalid search')
-    if work not in ('all','due','overdue'): raise ValueError('Invalid work filter')
+    if work not in ('all','due','today','overdue'): raise ValueError('Invalid work filter')
     business_date=today()
     due_count=0
     overdue_count=0
@@ -83,6 +83,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
         overdue_count+=int(overdue)
         if work=='due' and not is_due: continue
         if work=='overdue' and not overdue: continue
+        if work=='today' and (not is_due or overdue): continue
         counts[current]+=1
         if stage!='all' and stage!=current: continue
         total+=1
@@ -104,6 +105,7 @@ def dispatch(bot, token, data):
     op=data.get('op')
     if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'))
     if op=='reply_queue': return stable.queue(bot,actor)
+    if op=='reply_review': return stable.review_reply(bot,actor,data.get('client_id'),data.get('update_id'),data.get('note'))
     if op=='incidents': return stable.incidents(bot,actor)
     if op=='incident_review': return stable.review_incident(bot,actor,data.get('id'),data.get('note'))
     if op=='catalog':

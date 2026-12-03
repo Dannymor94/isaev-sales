@@ -9,6 +9,9 @@ def migrate_stable(db):
       chat_id INTEGER NOT NULL, thread_id INTEGER, message_id INTEGER,
       waiting_since TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       last_received TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS reply_reviews(
+      update_id INTEGER PRIMARY KEY REFERENCES inbox(update_id), client_id INTEGER NOT NULL,
+      actor_id INTEGER NOT NULL, note TEXT NOT NULL, reviewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS update_context(
       update_id INTEGER PRIMARY KEY REFERENCES inbox(update_id),
       client_id INTEGER NOT NULL, source_chat INTEGER NOT NULL,
@@ -45,7 +48,7 @@ def queue(bot, actor):
     supervisor=actor in bot.supervisors
     records=[]
     total=0
-    for uid,name,owner,chat,thread,mid,waiting,last in bot.db.execute("""SELECT q.client_id,p.display_name,p.owner_id,q.chat_id,q.thread_id,q.message_id,q.waiting_since,q.last_received
+    for uid,name,owner,chat,thread,mid,waiting,last,update in bot.db.execute("""SELECT q.client_id,p.display_name,p.owner_id,q.chat_id,q.thread_id,q.message_id,q.waiting_since,q.last_received,q.update_id
        FROM reply_queue q JOIN profiles p ON p.client_id=q.client_id ORDER BY q.waiting_since,q.client_id"""):
         if uid not in bot.testers or (not supervisor and owner!=actor):continue
         total+=1
@@ -54,8 +57,24 @@ def queue(bot, actor):
         if bot.forum and chat==bot.admin_chat and str(chat).startswith('-100'):
             row=bot.db.execute("SELECT thread_id FROM client_topics WHERE chat_id=? AND client_id=? AND state='ready'",(chat,uid)).fetchone()
             if row:url=f'https://t.me/c/{str(chat)[4:]}/{row[0]}'
-        records.append(dict(client_id=uid,name=name,waiting_since=waiting,last_received=last,delivered=bool(mid and chat==bot.admin_chat),topic_url=url))
+        records.append(dict(client_id=uid,update_id=update,name=name,waiting_since=waiting,last_received=last,delivered=bool(mid and chat==bot.admin_chat),topic_url=url))
     return {'total':total,'clients':records,'limit':500}
+
+
+def review_reply(bot,actor,client,update,note):
+    """Clear one exact waiting item after human verification; no transport action."""
+    if actor not in bot.admins or type(client) is not int or client not in bot.testers:
+        raise PermissionError('Unauthorized operator')
+    if type(update) is not int or not isinstance(note,str) or not note.strip() or len(note)>240:
+        raise ValueError('Specify review note')
+    with bot.db:
+        owner=bot.db.execute('SELECT owner_id FROM profiles WHERE client_id=?',(client,)).fetchone()
+        if not owner or (actor not in bot.supervisors and owner[0]!=actor):
+            raise PermissionError('Client not accessible')
+        cur=bot.db.execute('DELETE FROM reply_queue WHERE client_id=? AND update_id=?',(client,update))
+        if cur.rowcount!=1: raise ValueError('A newer enquiry arrived; refresh')
+        bot.db.execute('INSERT INTO reply_reviews(update_id,client_id,actor_id,note) VALUES (?,?,?,?)',(update,client,actor,note.strip()))
+    return {'ok':True}
 
 
 def incidents(bot,actor):
