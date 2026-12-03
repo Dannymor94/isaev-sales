@@ -49,12 +49,15 @@ def visible_deal(bot, deal, actor):
     return row
 
 
-def registry(bot, actor, direction='all', stage='all', search='', work='all'):
+def registry(bot, actor, direction='all', stage='all', search='', work='all', deal_id=None):
     if actor not in bot.admins: raise PermissionError('Unauthorized operator')
     if direction!='all' and direction not in DEAL_DIRECTIONS: raise ValueError('Unknown direction')
     if stage!='all' and stage not in STAGES: raise ValueError('Unknown stage')
     if not isinstance(search,str) or len(search)>120: raise ValueError('Invalid search')
     if work not in ('all','due','today','overdue'): raise ValueError('Invalid work filter')
+    if deal_id is not None:
+        if type(deal_id) is not int or deal_id<=0:raise ValueError('Invalid deal ID')
+        visible_deal(bot,deal_id,actor)
     business_date=today()
     due_count=0
     overdue_count=0
@@ -71,7 +74,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
       LEFT JOIN deal_next_actions a ON a.deal_id=d.id
       LEFT JOIN deal_terms terms ON terms.deal_id=d.id
       LEFT JOIN (SELECT deal_id,SUM(amount_rub) AS paid FROM payment_entries GROUP BY deal_id) pay ON pay.deal_id=d.id
-      WHERE (?='all' OR d.direction=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction))
+      WHERE (?='all' OR d.direction=?) AND (? IS NULL OR d.id=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction,deal_id,deal_id))
     for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid in rows:
         if client not in bot.testers: continue
         if actor not in bot.supervisors and (owner!=actor or client_owner!=actor): continue
@@ -103,7 +106,7 @@ def dispatch(bot, token, data):
     if not isinstance(data,dict): raise ValueError('Invalid request')
     actor=authenticate(data.get('init_data'),token,bot.admins)
     op=data.get('op')
-    if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'))
+    if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'),data.get('deal_id'))
     if op=='reply_queue': return stable.queue(bot,actor)
     if op=='reply_review': return stable.review_reply(bot,actor,data.get('client_id'),data.get('update_id'),data.get('note'))
     if op=='incidents': return stable.incidents(bot,actor)

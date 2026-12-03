@@ -1,6 +1,9 @@
 """Manual sales workspace: pending replies and supervisor reconciliation.
 No automatic messages or retries. Existing business tables remain authoritative.
 """
+from datetime import datetime, timezone
+
+
 def migrate_stable(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS reply_queue(
@@ -43,6 +46,13 @@ def answered(db, client, chat, thread, ref):
     db.execute('DELETE FROM reply_queue WHERE client_id=? AND chat_id=? AND thread_id=? AND message_id=?',(client,chat,thread,ref))
 
 
+def outbound_unresolved(bot,client):
+    return bool(bot.db.execute("""SELECT 1 FROM update_context c JOIN outbox o ON o.update_id=c.update_id
+      LEFT JOIN incident_reviews r ON r.update_id=c.update_id
+      WHERE c.client_id=? AND c.direction='out' AND o.target=? AND o.method IN ('sendMessage','copyMessage')
+      AND o.state IN ('sending','unknown') AND r.update_id IS NULL LIMIT 1""",(client,client)).fetchone())
+
+
 def queue(bot, actor):
     if actor not in bot.admins: raise PermissionError('Unauthorized operator')
     supervisor=actor in bot.supervisors
@@ -57,7 +67,8 @@ def queue(bot, actor):
         if bot.forum and chat==bot.admin_chat and str(chat).startswith('-100'):
             row=bot.db.execute("SELECT thread_id FROM client_topics WHERE chat_id=? AND client_id=? AND state='ready'",(chat,uid)).fetchone()
             if row:url=f'https://t.me/c/{str(chat)[4:]}/{row[0]}'
-        records.append(dict(client_id=uid,update_id=update,name=name,waiting_since=waiting,last_received=last,delivered=bool(mid and chat==bot.admin_chat),topic_url=url))
+        elapsed=max(0,int((datetime.now(timezone.utc)-datetime.fromisoformat(waiting).replace(tzinfo=timezone.utc)).total_seconds()//60))
+        records.append(dict(client_id=uid,update_id=update,name=name,waiting_since=waiting,last_received=last,waiting_minutes=elapsed,delivered=bool(mid and chat==bot.admin_chat),topic_url=url))
     return {'total':total,'clients':records,'limit':500}
 
 

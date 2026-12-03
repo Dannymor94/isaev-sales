@@ -3,7 +3,7 @@ const app=window.Telegram?.WebApp;
 const status=document.getElementById('status'), list=document.getElementById('deals');
 const direction=document.getElementById('direction'), refresh=document.getElementById('refresh'), count=document.getElementById('count');
 const search=document.getElementById('search'), summary=document.getElementById('summary');
-let stage='all', work='all', tab='home', view='kanban', expanded=null;
+let stage='all', work='all', tab='home', view='kanban', expanded=null, exactDeal=null;
 const pages=['home','dialogs','deals-page','contacts','more'];
 const titles={home:'Главная',dialogs:'Диалоги','deals-page':'Сделки',contacts:'Контакты',more:'Ещё'};
 const stageFilter=document.getElementById('stage-filter');
@@ -39,14 +39,14 @@ function openTab(next){
 function show(next,filters={}){
   if(busy||expired)return;
   if(next==='deals-page'){
-    stage=filters.stage||'all';work=filters.work||'all';direction.value=filters.direction||'all';search.value=filters.search||'';expanded=filters.id??null;
+    stage=filters.stage||'all';work=filters.work||'all';direction.value=filters.direction||'all';search.value=filters.search||'';expanded=filters.id??null;exactDeal=filters.exact??null;
   }
   if(next==='dialogs')queueOnly=Boolean(filters.queue);
   openTab(next);run(load);
 }
 function openDeal(d){
   view='list';
-  show('deals-page',{direction:d.direction,search:String(d.client_id),id:d.id});
+  show('deals-page',{id:d.id,exact:d.id});
 }
 function moveDeal(d,next){
   if(busy||expired||next===d.stage||['won','lost'].includes(d.stage)||!boardStages.includes(next))return;
@@ -85,6 +85,7 @@ function cardFor(d,data){
     const body=el('div');details.append(body);
     body.append(el('p',d.owner_id?'Ответственный назначен':'Без ответственного','sub'));
     body.append(el('p',d.price_rub===null?'Стоимость не указана':'Внесено '+money(d.paid_rub)+' · остаток '+money(d.balance_rub),'sub'));
+    if(catalogData.templates.length)renderQuickReplies(body);
     renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
     if(!closed){
@@ -112,7 +113,7 @@ function cardFor(d,data){
 function render(data){
   list.replaceChildren();summary.replaceChildren();list.className='';
   boardHint.hidden=view!=='kanban';
-  const activeFilters=[direction.value!=='all'?labels[direction.value]:null,stage!=='all'?labels[stage]:null,search.value?'Поиск':null,work==='due'?'Сегодня и просрочено':work==='today'?'Сегодня':work==='overdue'?'Просрочено':null].filter(Boolean);
+  const activeFilters=[exactDeal?'Выбранная сделка':null,direction.value!=='all'?labels[direction.value]:null,stage!=='all'?labels[stage]:null,search.value?'Поиск':null,work==='due'?'Сегодня и просрочено':work==='today'?'Сегодня':work==='overdue'?'Просрочено':null].filter(Boolean);
   filterTitle.textContent=filterBox.open?(activeFilters.length?'Фильтры: '+activeFilters.join(' · '):'Фильтры и поиск'):(activeFilters.length?'Фильтры · '+activeFilters.length:'Фильтры');filterTitle.title=activeFilters.join(' · ');
   allWork.setAttribute('aria-pressed',String(work==='all'));dueWork.setAttribute('aria-pressed',String(work!=='all'));dueWork.textContent=(work==='overdue'?'Просрочено · '+data.overdue_count:'Сегодня · '+Math.max(0,data.due_count-data.overdue_count));
   stageFilter.replaceChildren();for(const s of ['all',...data.stages]){const opt=el('option',s==='all'?'Все стадии':labels[s]);opt.value=s;stageFilter.append(opt);}stageFilter.value=stage;
@@ -147,7 +148,9 @@ function openQueued(q){
 }
 function renderQueue(parent,queue,limit=500){
   for(const q of queue.clients.slice(0,limit)){
-    miniRow(parent,q,q.delivered?'Ждёт ответа':'Доставка требует проверки',()=>openQueued(q));
+    const minutes=q.waiting_minutes;
+    const elapsed=Number.isInteger(minutes)?' · '+(minutes<1?'только что':minutes<60?minutes+' мин':minutes<1440?Math.floor(minutes/60)+' ч':Math.floor(minutes/1440)+' дн') : '';
+    miniRow(parent,q,(q.delivered?'Ждёт ответа':'Доставка требует проверки')+elapsed,()=>openQueued(q));
     parent.lastElementChild.classList.add('queue-row');
     if(!q.delivered)parent.lastElementChild.classList.add('pending-delivery');
     if(queueOnly&&Number.isInteger(q.update_id)){
@@ -224,6 +227,16 @@ function actionButton(parent,title,handler){
   const b=el('button',title);b.type='button';b.addEventListener('click',handler);parent.append(b);return b;
 }
 function integer(input){return input.value.trim()===''?NaN:Number(input.value);}
+function renderQuickReplies(parent){
+  const panel=el('details',undefined,'task');panel.append(el('summary','Быстрые ответы'));
+  const select=el('select');select.setAttribute('aria-label','Выбрать быстрый ответ');
+  for(const [i,t] of catalogData.templates.entries()){const o=el('option',t.name);o.value=String(i);select.append(o);}
+  const draft=el('textarea');draft.setAttribute('aria-label','Черновик быстрого ответа');draft.value=catalogData.templates[0].text;
+  select.addEventListener('change',()=>{draft.value=catalogData.templates[Number(select.value)].text;});
+  panel.append(select,draft);
+  actionButton(panel,'Копировать ответ',async()=>{try{await navigator.clipboard.writeText(draft.value);status.textContent='Ответ скопирован. Вставьте в Telegram через Reply или /send.';}catch{draft.focus();draft.select();status.textContent='Скопируйте выделенный текст.';}});
+  parent.append(panel);
+}
 function renderCommerce(card,d,data){
   const closed=['won','lost'].includes(d.stage);
   if(!closed){
@@ -311,7 +324,7 @@ async function renderInvites(){
 async function load(){
   const requested=tab;
   if(requested==='deals-page'){
-    const data=await call('list',{direction:direction.value,stage,search:search.value,work});
+    const data=await call('list',{direction:direction.value,stage,search:search.value,work,deal_id:exactDeal});
     catalogData=await call('catalog');render(data);return;
   }
   const data=await call('list');
@@ -335,8 +348,10 @@ else{
  filterBox.addEventListener('toggle',()=>{filterTitle.textContent=filterBox.open?'Фильтры и поиск':'Фильтры'+(filterTitle.title?' · '+filterTitle.title.split(' · ').length:'');});
  for(const b of document.querySelectorAll('nav button'))b.addEventListener('click',()=>show(b.dataset.tab));
  for(const b of document.querySelectorAll('#views button'))b.addEventListener('click',()=>{view=b.dataset.view;run(load);});
- resetFilters.addEventListener('click',()=>{stage='all';work='all';direction.value='all';search.value='';expanded=null;filterBox.open=false;run(load);});
+ resetFilters.addEventListener('click',()=>{stage='all';work='all';direction.value='all';search.value='';expanded=null;exactDeal=null;filterBox.open=false;run(load);});
  allWork.addEventListener('click',()=>{work='all';stage='all';run(load);});dueWork.addEventListener('click',()=>{work='today';stage='all';run(load);});
  direction.addEventListener('change',()=>{stage='all';run(load);});stageFilter.addEventListener('change',()=>{stage=stageFilter.value;run(load);});
- search.addEventListener('change',()=>{stage='all';run(load);});refresh.addEventListener('click',()=>run(load));run(load);
+ search.addEventListener('change',()=>{stage='all';run(load);});refresh.addEventListener('click',()=>run(load));
+ const requestedDeal=new URLSearchParams(location.search).get('deal');
+ if(requestedDeal&&/^[1-9][0-9]{0,15}$/.test(requestedDeal)&&Number.isSafeInteger(Number(requestedDeal))){view='list';show('deals-page',{id:Number(requestedDeal),exact:Number(requestedDeal)});}else run(load);
 }

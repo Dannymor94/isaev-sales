@@ -2,6 +2,8 @@
 import unicodedata
 import hashlib
 import logging
+import json
+import re
 from core import remember_route, DIRECTIONS
 
 
@@ -19,6 +21,9 @@ def migrate_topics(db):
       chat_id INTEGER NOT NULL, client_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
       last_hash TEXT, PRIMARY KEY(chat_id,client_id), UNIQUE(chat_id,message_id),
       FOREIGN KEY(chat_id,client_id) REFERENCES client_topics(chat_id,client_id));
+    CREATE TABLE IF NOT EXISTS topic_card_pins(
+      chat_id INTEGER NOT NULL, client_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+      PRIMARY KEY(chat_id,client_id), FOREIGN KEY(chat_id,client_id) REFERENCES topic_cards(chat_id,client_id));
     CREATE TABLE IF NOT EXISTS ownership_events(
       id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL REFERENCES clients(id),
       actor_id INTEGER NOT NULL, old_owner INTEGER, new_owner INTEGER,
@@ -105,8 +110,37 @@ def card_text(db, uid):
         lines.append('• '+label+' — '+STAGE_LABELS.get(stage,stage)+(f' · {price:,} ₽'.replace(',',' ') if price is not None else ''))
         if action and stage not in ('won','lost'): lines.append('  '+clean(action,120)+' · '+str(due))
     if len(deals)>8: lines.append('Остальные сделки — в CRM.')
-    lines.extend(['','Reply — ответ клиенту. /claim — взять клиента.'])
+    lines.extend(['','Reply — ответ клиенту. /send текст — написать клиенту. /claim — взять клиента.'])
     return '\n'.join(lines)
+
+
+def card_markup(bot,uid):
+    username=getattr(bot,'bot_username','')
+    if not getattr(bot,'crm_url',None) or not re.fullmatch(r'[A-Za-z0-9_]{5,32}',username):
+        return None
+    rows=bot.db.execute("""SELECT id,direction FROM deals WHERE client_id=?
+        ORDER BY CASE WHEN stage IN ('won','lost') THEN 1 ELSE 0 END,id DESC LIMIT 3""",(uid,)).fetchall()
+    return {'inline_keyboard':[[{'text':'CRM · '+DIR_LABELS.get(direction,direction),
+        'url':f'https://t.me/{username}?start=crm_d_{deal}'}] for deal,direction in rows]} if rows else None
+
+
+def card_digest(body,markup):
+    return hashlib.sha256((body+'\n'+json.dumps(markup,sort_keys=True,ensure_ascii=False)).encode()).hexdigest()
+
+
+def pin_card(bot,uid,mid):
+    # A pin is ancillary and never blocks incoming/reply delivery.
+    if not getattr(bot,'crm_url',None):return
+    db,chat=bot.db,bot.admin_chat
+    if db.execute('SELECT 1 FROM topic_card_pins WHERE chat_id=? AND client_id=? AND message_id=?',(chat,uid,mid)).fetchone():return
+    try:
+        if bot.api('pinChatMessage',chat_id=chat,message_id=mid,disable_notification=True) is not True:
+            return
+    except Exception as exc:
+        logging.warning('Client card pin not confirmed (%s)',type(exc).__name__)
+        return
+    with db:
+        db.execute('INSERT OR REPLACE INTO topic_card_pins VALUES (?,?,?)',(chat,uid,mid))
 
 
 def refresh_card(bot, uid):
@@ -120,16 +154,20 @@ def refresh_card(bot, uid):
     if not row: return False
     mid,old=row
     body=card_text(db,uid)
-    digest=hashlib.sha256(body.encode()).hexdigest()
-    if digest==old:return True
+    markup=card_markup(bot,uid)
+    digest=card_digest(body,markup)
+    if digest==old:
+        pin_card(bot,uid,mid)
+        return True
     try:
-        bot.api('editMessageText',chat_id=chat,message_id=mid,text=body)
+        bot.api('editMessageText',chat_id=chat,message_id=mid,text=body,**({'reply_markup':markup} if markup else {}))
     except Exception as exc:
         # Edits are idempotent by message ID; keep old hash so later refresh can retry.
         logging.warning('Client card edit not confirmed (%s)',type(exc).__name__)
         return False
     with db:
         db.execute('UPDATE topic_cards SET last_hash=? WHERE chat_id=? AND client_id=? AND message_id=?',(digest,chat,uid,mid))
+    pin_card(bot,uid,mid)
     return True
 
 
@@ -167,10 +205,11 @@ def ensure_topic(bot, uid):
         db.commit()
         try:
             text=card_text(db,uid)
-            msg=bot.send(chat,text,message_thread_id=thread)
+            markup=card_markup(bot,uid)
+            msg=bot.send(chat,text,message_thread_id=thread,**({'reply_markup':markup} if markup else {}))
             with db:
                 remember_route(db,chat,thread,msg['message_id'],uid)
-                db.execute('INSERT INTO topic_cards(chat_id,client_id,message_id,last_hash) VALUES (?,?,?,?)',(chat,uid,msg['message_id'],hashlib.sha256(text.encode()).hexdigest()))
+                db.execute('INSERT INTO topic_cards(chat_id,client_id,message_id,last_hash) VALUES (?,?,?,?)',(chat,uid,msg['message_id'],card_digest(text,markup)))
                 db.execute("UPDATE client_topics SET card_state='confirmed' WHERE chat_id=? AND client_id=?",(chat,uid))
         except Exception:
             db.rollback()
