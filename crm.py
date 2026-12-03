@@ -7,7 +7,7 @@ import json
 import time
 from urllib.parse import parse_qsl
 from core import DIRECTIONS, DEAL_DIRECTIONS, STAGES, change_stage
-from topics import claim
+from topics import claim, refresh_deal_card
 from sales import today, set_next_action, classify_general
 import first_touch
 import commerce
@@ -107,6 +107,7 @@ def dispatch(bot, token, data):
     if op=='deal_create':
         with bot.db:
             iid=commerce.create_deal(bot,actor,data.get('client_id'),data.get('direction'),data.get('product_id'))
+        refresh_deal_card(bot,iid)
         return {'id':iid}
     if op in ('quote','payment'):
         deal,version=data.get('id'),data.get('version')
@@ -117,6 +118,7 @@ def dispatch(bot, token, data):
                 version=commerce.quote(bot.db,deal,version,actor,data.get('product_id'),data.get('price_rub'))
             else:
                 version=commerce.add_payment(bot,deal,version,actor,data.get('amount_rub'),data.get('note'))
+        refresh_deal_card(bot,deal)
         return {'version':version}
     if op=='invitations':
         return first_touch.registry(bot,actor)
@@ -134,6 +136,7 @@ def dispatch(bot, token, data):
         visible_deal(bot,deal,actor)
         with bot.db:
             version=change_stage(bot.db,deal,version,stage,actor,bot.admins,unrestricted=actor in bot.supervisors)
+        refresh_deal_card(bot,deal)
         return {'version':version}
     if op in ('next_action','classify'):
         deal,version=data.get('id'),data.get('version')
@@ -144,6 +147,7 @@ def dispatch(bot, token, data):
                 version=set_next_action(bot.db,deal,version,actor,data.get('action'),data.get('due_date'))
             else:
                 version=classify_general(bot.db,deal,version,actor,data.get('direction'))
+        refresh_deal_card(bot,deal)
         return {'version':version}
     if op=='assign':
         deal,target,version,profile_version=data.get('id'),data.get('operator_id'),data.get('version'),data.get('profile_version')
@@ -155,5 +159,6 @@ def dispatch(bot, token, data):
             if current[0]!=version or current[1] in ('won','lost'): raise ValueError('Stale or closed deal')
             if bot.db.execute('SELECT version FROM profiles WHERE client_id=?',(row[0],)).fetchone()[0]!=profile_version: raise ValueError('Stale client version')
             claim(bot.db,row[0],actor,bot.admins,bot.supervisors,target)
+        refresh_deal_card(bot,deal)
         return {'ok':True}
     raise ValueError('Unknown operation')

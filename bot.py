@@ -1,7 +1,7 @@
 import json, os, sqlite3, time, urllib.request, urllib.error, logging
 from pathlib import Path
 from core import DIRECTIONS, migrate, open_deal, remember_route, lookup_route, Delivery, recover_interrupted
-from topics import migrate_topics, save_profile, supervisor_ids, claim, sync_deal_owner, topic_client, ensure_topic
+from topics import migrate_topics, save_profile, supervisor_ids, claim, sync_deal_owner, topic_client, ensure_topic, refresh_card
 from first_touch import migrate_invites, redeem, PREFIX
 
 MENU = {'Туры и ретриты':'Расскажите, какое путешествие вас интересует. Ассистент поможет узнать программу и условия.', 'Консультации':'Напишите, что хотели бы узнать о консультациях. Ассистент подскажет формат и доступное время.', 'Книги':'Напишите, какая книга или формат вас интересует. Ассистент поможет с заказом.', 'Йога и медитация':'Напишите, какая практика вас интересует. Ассистент подскажет расписание и условия.', 'Написать ассистенту':'Напишите ваш вопрос в этом чате. Ассистент ответит здесь.'}
@@ -82,7 +82,13 @@ class Bot:
                     with self.db: claim(self.db,target,uid,self.admins,self.supervisors,assignee)
                 except (PermissionError,ValueError):
                     self.send(cid,'Назначение не разрешено.',**reply_args); return
+                refresh_card(self,target)
                 self.send(cid,'Ответственный назначен.',**reply_args); return
+            if self.forum and cmd=='/card':
+                owner=self.db.execute('SELECT owner_id FROM profiles WHERE client_id=?',(target,)).fetchone()
+                if uid in self.supervisors or (owner and owner[0]==uid):
+                    self.send(cid,'Карточка актуальна.' if refresh_card(self,target) else 'Не удалось подтвердить обновление карточки.',**reply_args)
+                return
             if txt.startswith('/'): return
             ref=msg.get('reply_to_message',{}).get('message_id')
             replied=msg.get('reply_to_message',{})
@@ -96,7 +102,9 @@ class Bot:
             if owner[0] is None:
                 with self.db: claim(self.db,client,uid,self.admins,self.supervisors)
             self.delivery.send('copyMessage',chat_id=client,from_chat_id=cid,message_id=mid)
-            self.event(n,client,'out',uid,'reply'); self.send(cid,'Ответ отправлен.',**reply_args); return
+            self.event(n,client,'out',uid,'reply'); self.send(cid,'Ответ отправлен.',**reply_args)
+            if self.forum: refresh_card(self,client)
+            return
         if chat.get('type')!='private' or cid!=uid: return
         if cmd=='/id': self.send(cid,f'Ваш Telegram ID: {uid}'); return
         if cmd=='/crm' and uid in self.admins:
@@ -136,9 +144,11 @@ class Bot:
                     note=self.send(self.admin_chat,('Интерес: '+txt) if new_interest else 'Клиент хочет пообщаться с ассистентом.',message_thread_id=thread)
                     self.route(note['message_id'],uid,thread)
                 self.event(n,uid,'in',None,'menu')
+                self.db.commit();refresh_card(self,uid)
                 return
             copied=self.delivery.send('copyMessage',chat_id=self.admin_chat,from_chat_id=cid,message_id=mid,message_thread_id=thread)
             self.route(copied['message_id'],uid,thread); self.event(n,uid,'in',None,'message')
+            self.db.commit();refresh_card(self,uid)
             return
         label=self.db.execute('SELECT source,interest FROM clients WHERE id=?',(uid,)).fetchone()
         name=self.db.execute('SELECT display_name FROM profiles WHERE client_id=?',(uid,)).fetchone()[0]

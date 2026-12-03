@@ -1,6 +1,8 @@
 """Client profiles, explicit operator ownership and opt-in forum routing."""
 import unicodedata
-from core import remember_route
+import hashlib
+import logging
+from core import remember_route, DIRECTIONS
 
 
 def migrate_topics(db):
@@ -13,6 +15,10 @@ def migrate_topics(db):
       thread_id INTEGER, state TEXT NOT NULL CHECK(state IN ('creating','ready','unknown')),
       card_state TEXT NOT NULL DEFAULT 'pending' CHECK(card_state IN ('pending','sending','confirmed','unknown')),
       PRIMARY KEY(chat_id,client_id), UNIQUE(chat_id,thread_id));
+    CREATE TABLE IF NOT EXISTS topic_cards(
+      chat_id INTEGER NOT NULL, client_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+      last_hash TEXT, PRIMARY KEY(chat_id,client_id), UNIQUE(chat_id,message_id),
+      FOREIGN KEY(chat_id,client_id) REFERENCES client_topics(chat_id,client_id));
     CREATE TABLE IF NOT EXISTS ownership_events(
       id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL REFERENCES clients(id),
       actor_id INTEGER NOT NULL, old_owner INTEGER, new_owner INTEGER,
@@ -22,6 +28,14 @@ def migrate_topics(db):
         db.execute("INSERT OR IGNORE INTO profiles(client_id,display_name) SELECT id,'Клиент #'||id FROM clients")
         db.execute("UPDATE client_topics SET state='unknown' WHERE state='creating'")
         db.execute("UPDATE client_topics SET card_state='unknown' WHERE card_state='sending'")
+        # Legacy adoption only with confirmed create -> card send and exact scoped route.
+        db.execute("""INSERT OR IGNORE INTO topic_cards(chat_id,client_id,message_id)
+          SELECT t.chat_id,t.client_id,MIN(s.result_id) FROM client_topics t
+          JOIN outbox c ON c.method='createForumTopic' AND c.state='confirmed' AND c.target=t.chat_id AND c.result_id=t.thread_id
+          JOIN outbox s ON s.update_id=c.update_id AND s.seq=c.seq+1 AND s.method='sendMessage' AND s.state='confirmed' AND s.target=t.chat_id
+          JOIN scoped_routes r ON r.chat_id=t.chat_id AND r.thread_id=t.thread_id AND r.client_id=t.client_id AND r.message_id=s.result_id
+          WHERE t.state='ready' AND t.card_state='confirmed'
+          GROUP BY t.chat_id,t.client_id HAVING COUNT(DISTINCT s.result_id)=1""")
 
 
 def clean(value, limit):
@@ -71,6 +85,60 @@ def topic_client(db, chat, thread):
     return row[0] if row else None
 
 
+STAGE_LABELS={'new':'Новый','working':'В работе','offered':'Предложение','awaiting_payment':'К оплате','won':'Успешно','lost':'Отказ','deferred':'Отложено'}
+DIR_LABELS={v:k for k,v in DIRECTIONS.items()}|{'general':'Общие обращения'}
+
+
+def card_text(db, uid):
+    name,user,owner,source=db.execute('SELECT p.display_name,p.username,p.owner_id,c.source FROM profiles p JOIN clients c ON c.id=p.client_id WHERE c.id=?',(uid,)).fetchone()
+    lines=[name]
+    if user: lines.append('@'+user)
+    if source: lines.append('Источник: '+clean(source,100))
+    lines.append('Ответственный: '+('назначен' if owner else 'не назначен'))
+    deals=db.execute("""SELECT d.direction,d.stage,a.action,a.due_date,t.product_name,t.price_rub
+      FROM deals d LEFT JOIN deal_next_actions a ON a.deal_id=d.id
+      LEFT JOIN deal_terms t ON t.deal_id=d.id
+      WHERE d.client_id=? ORDER BY CASE WHEN d.stage IN ('won','lost') THEN 1 ELSE 0 END,d.id DESC LIMIT 9""",(uid,)).fetchall()
+    if deals: lines.extend(['','Сделки:'])
+    for direction,stage,action,due,product,price in deals[:8]:
+        label=clean(product,100) if product else DIR_LABELS.get(direction,direction)
+        lines.append('• '+label+' — '+STAGE_LABELS.get(stage,stage)+(f' · {price:,} ₽'.replace(',',' ') if price is not None else ''))
+        if action and stage not in ('won','lost'): lines.append('  '+clean(action,120)+' · '+str(due))
+    if len(deals)>8: lines.append('Остальные сделки — в CRM.')
+    lines.extend(['','Reply — ответ клиенту. /claim — взять клиента.'])
+    return '\n'.join(lines)
+
+
+def refresh_card(bot, uid):
+    """Edit only the identified card; never create a second card on failure."""
+    if not bot.forum or uid not in bot.testers: return False
+    db,chat=bot.db,bot.admin_chat
+    row=db.execute("""SELECT c.message_id,c.last_hash FROM topic_cards c
+        JOIN client_topics t ON t.chat_id=c.chat_id AND t.client_id=c.client_id
+        JOIN scoped_routes r ON r.chat_id=t.chat_id AND r.thread_id=t.thread_id AND r.client_id=t.client_id AND r.message_id=c.message_id
+        WHERE c.chat_id=? AND c.client_id=? AND t.state='ready' AND t.card_state='confirmed'""",(chat,uid)).fetchone()
+    if not row: return False
+    mid,old=row
+    body=card_text(db,uid)
+    digest=hashlib.sha256(body.encode()).hexdigest()
+    if digest==old:return True
+    try:
+        bot.api('editMessageText',chat_id=chat,message_id=mid,text=body)
+    except Exception as exc:
+        # Edits are idempotent by message ID; keep old hash so later refresh can retry.
+        logging.warning('Client card edit not confirmed (%s)',type(exc).__name__)
+        return False
+    with db:
+        db.execute('UPDATE topic_cards SET last_hash=? WHERE chat_id=? AND client_id=? AND message_id=?',(digest,chat,uid,mid))
+    return True
+
+
+def refresh_deal_card(bot,deal):
+    if not bot.forum:return
+    row=bot.db.execute('SELECT client_id FROM deals WHERE id=?',(deal,)).fetchone()
+    if row: refresh_card(bot,row[0])
+
+
 def ensure_topic(bot, uid):
     db,chat=bot.db,bot.admin_chat
     row=db.execute('SELECT thread_id,state,card_state FROM client_topics WHERE chat_id=? AND client_id=?',(chat,uid)).fetchone()
@@ -79,7 +147,7 @@ def ensure_topic(bot, uid):
         db.commit()
         name=db.execute('SELECT display_name FROM profiles WHERE client_id=?',(uid,)).fetchone()[0]
         try:
-            result=bot.delivery.send('createForumTopic',chat_id=chat,name=f'{name[:80]} · #{uid}')
+            result=bot.delivery.send('createForumTopic',chat_id=chat,name=name[:100])
             thread=result.get('message_thread_id')
             if type(thread) is not int or thread<=1:
                 raise RuntimeError('Invalid topic identifier')
@@ -98,11 +166,11 @@ def ensure_topic(bot, uid):
         db.execute("UPDATE client_topics SET card_state='sending' WHERE chat_id=? AND client_id=?",(chat,uid))
         db.commit()
         try:
-            name,user,source=db.execute('SELECT p.display_name,p.username,c.source FROM profiles p JOIN clients c ON c.id=p.client_id WHERE c.id=?',(uid,)).fetchone()
-            text=f'{name}\nКлиент #{uid}\n'+(f'@{user}\n' if user else '')+f'Источник: {source or "не указан"}\nReply — отправить ответ. /claim — взять клиента.'
+            text=card_text(db,uid)
             msg=bot.send(chat,text,message_thread_id=thread)
             with db:
                 remember_route(db,chat,thread,msg['message_id'],uid)
+                db.execute('INSERT INTO topic_cards(chat_id,client_id,message_id,last_hash) VALUES (?,?,?,?)',(chat,uid,msg['message_id'],hashlib.sha256(text.encode()).hexdigest()))
                 db.execute("UPDATE client_topics SET card_state='confirmed' WHERE chat_id=? AND client_id=?",(chat,uid))
         except Exception:
             db.rollback()
