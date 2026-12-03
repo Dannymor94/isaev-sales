@@ -1,8 +1,9 @@
-import json, os, sqlite3, time, urllib.request, urllib.error, logging
+import json, os, sqlite3, time, urllib.request, urllib.error, logging, re
 from pathlib import Path
 from core import DIRECTIONS, migrate, open_deal, remember_route, lookup_route, Delivery, recover_interrupted
-from topics import migrate_topics, save_profile, supervisor_ids, claim, sync_deal_owner, topic_client, ensure_topic
+from topics import migrate_topics, save_profile, supervisor_ids, claim, sync_deal_owner, topic_client, ensure_topic, refresh_card
 from first_touch import migrate_invites, redeem, PREFIX
+from stable import migrate_stable, remember_context, expect_reply, link_reply, answered, outbound_unresolved
 
 MENU = {'Туры и ретриты':'Расскажите, какое путешествие вас интересует. Ассистент поможет узнать программу и условия.', 'Консультации':'Напишите, что хотели бы узнать о консультациях. Ассистент подскажет формат и доступное время.', 'Книги':'Напишите, какая книга или формат вас интересует. Ассистент поможет с заказом.', 'Йога и медитация':'Напишите, какая практика вас интересует. Ассистент подскажет расписание и условия.', 'Написать ассистенту':'Напишите ваш вопрос в этом чате. Ассистент ответит здесь.'}
 KEYBOARD = {'keyboard': [[{'text':x} for x in list(MENU)[i:i+2]] for i in range(0,len(MENU),2)],'resize_keyboard':True}
@@ -14,14 +15,17 @@ def ids(name):
 class API:
     def __init__(self, token): self.token=token
     def __call__(self, method, **data):
+        timeout=data.pop('_timeout',None)
         url=f'https://api.telegram.org/bot{self.token}/{method}'
         req=urllib.request.Request(url, data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
         try:
-            with urllib.request.urlopen(req,timeout=45) as response: result=json.load(response)
+            with urllib.request.urlopen(req,timeout=timeout if timeout is not None else (8 if method in ('editMessageText','setChatMenuButton','pinChatMessage') else 45)) as response: result=json.load(response)
         except urllib.error.HTTPError as e:
             # Never log URL or token. Telegram may return a retry hint.
             result=json.loads(e.read())
         if not result.get('ok'):
+            if method=='editMessageText' and result.get('error_code')==400 and str(result.get('description','')).startswith('Bad Request: message is not modified'):
+                return True
             raise RuntimeError(f'Telegram {method}: error {result.get("error_code","unknown")}')
         return result['result']
 
@@ -36,6 +40,7 @@ class Bot:
         migrate(db)
         migrate_topics(db)
         migrate_invites(db)
+        migrate_stable(db)
         recover_interrupted(db)
         self.forum=forum
         self.supervisors=supervisor_ids(admins,supervisors)
@@ -82,7 +87,30 @@ class Bot:
                     with self.db: claim(self.db,target,uid,self.admins,self.supervisors,assignee)
                 except (PermissionError,ValueError):
                     self.send(cid,'Назначение не разрешено.',**reply_args); return
+                refresh_card(self,target)
                 self.send(cid,'Ответственный назначен.',**reply_args); return
+            if self.forum and cmd=='/card':
+                owner=self.db.execute('SELECT owner_id FROM profiles WHERE client_id=?',(target,)).fetchone()
+                if uid in self.supervisors or (owner and owner[0]==uid):
+                    self.send(cid,'Карточка актуальна.' if refresh_card(self,target) else 'Не удалось подтвердить обновление карточки.',**reply_args)
+                return
+            if self.forum and cmd=='/send':
+                body=txt.partition(' ')[2].strip()
+                if not body or len(body)>4000:
+                    self.send(cid,'Используйте /send текст сообщения (до 4000 символов).',**reply_args);return
+                owner=self.db.execute('SELECT owner_id FROM profiles WHERE client_id=?',(target,)).fetchone()
+                if not owner or (owner[0] not in (None,uid) and uid not in self.supervisors):
+                    self.send(cid,'Диалог закреплён за другим сотрудником.',**reply_args);return
+                if outbound_unresolved(self,target):
+                    self.send(cid,'Предыдущая отправка требует проверки руководителем. Не повторяйте сообщение.',**reply_args);return
+                if owner[0] is None:
+                    with self.db:claim(self.db,target,uid,self.admins,self.supervisors)
+                remember_context(self.db,n,target,cid,mid,'out')
+                self.delivery.send('sendMessage',chat_id=target,text=body)
+                self.event(n,target,'out',uid,'initiative')
+                self.send(cid,'Сообщение отправлено. Если это ответ на вопрос клиента, отметьте ожидание в CRM.',**reply_args)
+                refresh_card(self,target)
+                return
             if txt.startswith('/'): return
             ref=msg.get('reply_to_message',{}).get('message_id')
             replied=msg.get('reply_to_message',{})
@@ -93,15 +121,39 @@ class Bot:
             if owner is None: return
             if owner[0] not in (None,uid) and uid not in self.supervisors:
                 self.send(cid,'Диалог закреплён за другим сотрудником.',**reply_args); return
+            if outbound_unresolved(self,client):
+                self.send(cid,'Предыдущая отправка требует проверки руководителем. Не повторяйте сообщение.',**reply_args);return
             if owner[0] is None:
                 with self.db: claim(self.db,client,uid,self.admins,self.supervisors)
+            remember_context(self.db,n,client,cid,mid,'out')
             self.delivery.send('copyMessage',chat_id=client,from_chat_id=cid,message_id=mid)
-            self.event(n,client,'out',uid,'reply'); self.send(cid,'Ответ отправлен.',**reply_args); return
+            answered(self.db,client,cid,thread,ref)
+            self.db.commit()
+            self.event(n,client,'out',uid,'reply'); self.send(cid,'Ответ отправлен.',**reply_args)
+            if self.forum: refresh_card(self,client)
+            return
         if chat.get('type')!='private' or cid!=uid: return
         if cmd=='/id': self.send(cid,f'Ваш Telegram ID: {uid}'); return
+        start_arg=txt.partition(' ')[2].strip() if cmd=='/start' else ''
+        if start_arg.startswith('crm_d_'):
+            if uid not in self.admins:return
+            match=re.fullmatch(r'crm_d_([1-9][0-9]{0,15})',start_arg)
+            if not match or not getattr(self,'crm_url',None):return
+            deal=int(match.group(1))
+            from crm import visible_deal
+            try:visible_deal(self,deal,uid)
+            except PermissionError:
+                self.send(cid,'Сделка недоступна.');return
+            sep='&' if '?' in self.crm_url else '?'
+            self.send(cid,'Открыть сделку:',reply_markup={'inline_keyboard':[[{'text':'Открыть сделку','web_app':{'url':self.crm_url+sep+'deal='+str(deal)}}]]})
+            return
         if cmd=='/crm' and uid in self.admins:
             if getattr(self,'crm_url',None):
                 self.send(cid,'Открыть реестр сделок:',reply_markup={'inline_keyboard':[[{'text':'Продажи','web_app':{'url':self.crm_url}}]]})
+                try:
+                    self.api('setChatMenuButton',chat_id=uid,menu_button={'type':'web_app','text':'Продажи','web_app':{'url':self.crm_url}})
+                except Exception as exc:
+                    logging.warning('CRM menu button not confirmed (%s)',type(exc).__name__)
             else:
                 self.send(cid,'CRM пока не включена.')
             return
@@ -116,6 +168,8 @@ class Bot:
                 self.db.execute("UPDATE clients SET source=? WHERE id=? AND source=''",(source,uid))
             self.send(cid,WELCOME,reply_markup=KEYBOARD); return
         if cmd=='/menu': self.send(cid,'Выберите направление:',reply_markup=KEYBOARD); return
+        if txt.startswith('/'): return
+        remember_context(self.db,n,uid,cid,mid,'in')
         new_interest=False
         if txt in MENU:
             if txt in DIRECTIONS:
@@ -123,29 +177,34 @@ class Bot:
                 deal=open_deal(self.db,uid,DIRECTIONS[txt])
                 sync_deal_owner(self.db,deal,uid)
                 self.db.execute('UPDATE clients SET interest=? WHERE id=?',(txt,uid))
-            self.send(cid,MENU[txt])
-        if txt.startswith('/'): return
-        # First free-text enquiry is visible even without a menu selection.
-        if not self.db.execute('SELECT 1 FROM deals WHERE client_id=? LIMIT 1',(uid,)).fetchone():
+        # Repeated contact after all prior deals closed creates a new enquiry.
+        if not self.db.execute("SELECT 1 FROM deals WHERE client_id=? AND stage NOT IN ('won','lost') LIMIT 1",(uid,)).fetchone():
             deal=open_deal(self.db,uid,'general')
             sync_deal_owner(self.db,deal,uid)
+        needs_reply=txt not in MENU or new_interest or txt=='Написать ассистенту'
+        if needs_reply: expect_reply(self.db,uid,n,self.admin_chat)
+        self.db.commit()
+        if txt in MENU:self.send(cid,MENU[txt])
         if self.forum:
             thread=ensure_topic(self,uid)
             if txt in MENU:
                 if new_interest or txt=='Написать ассистенту':
                     note=self.send(self.admin_chat,('Интерес: '+txt) if new_interest else 'Клиент хочет пообщаться с ассистентом.',message_thread_id=thread)
                     self.route(note['message_id'],uid,thread)
+                    link_reply(self.db,uid,n,thread,note['message_id'])
                 self.event(n,uid,'in',None,'menu')
+                self.db.commit();refresh_card(self,uid)
                 return
             copied=self.delivery.send('copyMessage',chat_id=self.admin_chat,from_chat_id=cid,message_id=mid,message_thread_id=thread)
-            self.route(copied['message_id'],uid,thread); self.event(n,uid,'in',None,'message')
+            self.route(copied['message_id'],uid,thread); link_reply(self.db,uid,n,thread,copied['message_id']); self.event(n,uid,'in',None,'message')
+            self.db.commit();refresh_card(self,uid)
             return
         label=self.db.execute('SELECT source,interest FROM clients WHERE id=?',(uid,)).fetchone()
         name=self.db.execute('SELECT display_name FROM profiles WHERE client_id=?',(uid,)).fetchone()[0]
         notice=self.send(self.admin_chat,f'{name} · #{uid}\n{label[1] or "Общее обращение"}'+(f' · {label[0]}' if label[0] else '')+'\nОтветьте через Reply.')
         self.route(notice['message_id'],uid)
         copied=self.delivery.send('copyMessage',chat_id=self.admin_chat,from_chat_id=cid,message_id=mid)
-        self.route(copied['message_id'],uid); self.event(n,uid,'in',None,'message')
+        self.route(copied['message_id'],uid); link_reply(self.db,uid,n,0,copied['message_id']); self.event(n,uid,'in',None,'message')
 
 def main():
     token=os.environ['BOT_TOKEN']; admins=ids('ADMIN_IDS'); testers=ids('TESTER_IDS'); admin_chat=int(os.environ['ADMIN_CHAT_ID'])

@@ -1,0 +1,18 @@
+# Stable V0.6 — candidate, closed pilot
+Base: verified V0.5 17df37b. Main remains V0.4 until controlled release. No automated sales messages.
+- New enquiries after all prior deals close create a general deal; historical deals remain immutable.
+- Reply queue starts with new activity after migration, no inferred historical backlog. It tracks one latest actionable enquiry per client; repeat same direction is quiet. Only a confirmed reply to the latest routed message clears the queue. An older reply or reply to a card does not hide a newer enquiry. No automatic resend.
+- Supervisor incident list shows unknown inbox/outbox updates, including old unknowns without client attribution. A manual review note hides the incident from unreviewed list without changing transport state. No claims of delivery; no retry.
+- Workday prioritizes pending replies and tasks, finances collapsed. Today metric and Today filter exclude overdue; the combined task list on Home includes both today and overdue. Manual reply-queue clearance requires a reason, exact latest update ID, and owner/supervisor permissions; review is audited and never sends messages. Closed deals remain separate.
+- /crm installs a private admin menu button best-effort; inline button remains fallback. Server access checks unchanged.
+- Shared Telegram group does not isolate read access between members. Only trusted staff; role assignment restricts app actions.
+- Before merge/deploy: verified fresh snapshot, separate external copy, recovery drill, confirm current allowlists and supervisor. After deploy: test two clients, replies to latest/old message, menu, stage, payment, invite, sleep/wake. No real customers yet. 
+- Deferred: external backup destination, live restoration and wake checks, full customer view, persistent session improvement, explicit delivery reconciliation UI beyond review notes, actual mobile tests.
+## Communication package
+Confirmed card pin with silent notification setting and persisted acknowledgement; refresh retries only same known card. Inline URLs lead via private admin bot /start to a specific deal; API exact-deal filter enforces role permissions. /send is explicit human text only, scoped to current topic, allowlist, owner/supervisor, existing durable update journal. Unresolved outbound blocks both Reply and /send for same client until supervisor review. No automatic replay. Manual initiative does not automatically clear reply queue. Wait age and copyable reply templates added. No automatic reminders or delayed sends yet. Actual Telegram pin permission and link behavior need live verification.
+
+## Planned followups
+One versioned draft per deal; date/time in Moscow. Due drafts appear on workday, closed deals excluded; manual completion records only manager assertion, not Telegram delivery. No customer network call. Personal signature applies to copyable templates, not automatic Reply. Optional internal daily digest: server flag STAFF_REMINDERS_ENABLED defaults off, individual admin opt-in defaults off, 09:00–20:00 MSK, at most one attempt per actor/day, journal claims before sending, uncertain never replayed. Same server thread, 8-second external timeout; service wake/availability not guaranteed, no polling-mode scheduler. No automated customer messages.
+
+## Release gates
+See [RELEASE_STABLE.md](RELEASE_STABLE.md). CI exercises exact V0.4 baseline, additive migration, restart, backup and restoration using synthetic data. Off-volume copy uses authenticated Railway CLI, not an exposed HTTP endpoint. Actual production backup and Telegram smoke remain owner-operated until access exists.

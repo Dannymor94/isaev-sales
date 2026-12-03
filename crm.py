@@ -7,15 +7,20 @@ import json
 import time
 from urllib.parse import parse_qsl
 from core import DIRECTIONS, DEAL_DIRECTIONS, STAGES, change_stage
-from topics import claim
+from topics import claim, refresh_deal_card
 from sales import today, set_next_action, classify_general
 import first_touch
 import commerce
+import stable
+
+
+class CRMAuthError(PermissionError):
+    pass
 
 
 def authenticate(init_data, token, admins, now=None):
     if not isinstance(init_data,str) or not 1<=len(init_data)<=8192:
-        raise PermissionError('Missing Telegram authorization')
+        raise CRMAuthError('Missing Telegram authorization')
     try:
         pairs=parse_qsl(init_data,strict_parsing=True,max_num_fields=32)
         values=dict(pairs)
@@ -32,7 +37,7 @@ def authenticate(init_data, token, admins, now=None):
         if type(actor) is not int or actor not in admins: raise ValueError()
         return actor
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
-        raise PermissionError('Invalid Telegram authorization') from None
+        raise CRMAuthError('Invalid Telegram authorization') from None
 
 
 def visible_deal(bot, deal, actor):
@@ -44,14 +49,20 @@ def visible_deal(bot, deal, actor):
     return row
 
 
-def registry(bot, actor, direction='all', stage='all', search='', work='all'):
+def registry(bot, actor, direction='all', stage='all', search='', work='all', deal_id=None):
     if actor not in bot.admins: raise PermissionError('Unauthorized operator')
     if direction!='all' and direction not in DEAL_DIRECTIONS: raise ValueError('Unknown direction')
     if stage!='all' and stage not in STAGES: raise ValueError('Unknown stage')
     if not isinstance(search,str) or len(search)>120: raise ValueError('Invalid search')
-    if work not in ('all','due'): raise ValueError('Invalid work filter')
+    if work not in ('all','due','today','overdue','followup'): raise ValueError('Invalid work filter')
+    if deal_id is not None:
+        if type(deal_id) is not int or deal_id<=0:raise ValueError('Invalid deal ID')
+        visible_deal(bot,deal_id,actor)
     business_date=today()
     due_count=0
+    overdue_count=0
+    followup_due_count=0
+    now_local=stable.business_now().isoformat(timespec='minutes')[:16]
     potential=0
     paid_total=0
     unknown_price=0
@@ -59,21 +70,29 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
     records=[]
     counts={s:0 for s in STAGES}
     total=0
-    rows=bot.db.execute("""SELECT d.id,d.client_id,d.direction,d.product_key,d.stage,d.version,d.owner_id,p.display_name,p.username,p.owner_id,t.thread_id,p.version,a.action,a.due_date,terms.product_name,terms.price_rub,COALESCE(pay.paid,0)
+    rows=bot.db.execute("""SELECT d.id,d.client_id,d.direction,d.product_key,d.stage,d.version,d.owner_id,p.display_name,p.username,p.owner_id,t.thread_id,p.version,a.action,a.due_date,terms.product_name,terms.price_rub,COALESCE(pay.paid,0),fd.text,fd.due_at
       FROM deals d JOIN profiles p ON p.client_id=d.client_id
       LEFT JOIN client_topics t ON t.client_id=d.client_id AND t.chat_id=? AND t.state='ready'
       LEFT JOIN deal_next_actions a ON a.deal_id=d.id
       LEFT JOIN deal_terms terms ON terms.deal_id=d.id
+      LEFT JOIN followup_drafts fd ON fd.deal_id=d.id
       LEFT JOIN (SELECT deal_id,SUM(amount_rub) AS paid FROM payment_entries GROUP BY deal_id) pay ON pay.deal_id=d.id
-      WHERE (?='all' OR d.direction=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction))
-    for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid in rows:
+      WHERE (?='all' OR d.direction=?) AND (? IS NULL OR d.id=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction,deal_id,deal_id))
+    for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid,draft,draft_due in rows:
         if client not in bot.testers: continue
         if actor not in bot.supervisors and (owner!=actor or client_owner!=actor): continue
         haystack=f'{name} @{username} {client} {deal} {product_name or product}'.casefold()
         if query and query not in haystack: continue
         is_due=bool(due and due<=business_date and current not in ('won','lost'))
+        draft_ready=bool(draft_due and draft_due<=now_local and current not in ('won','lost'))
+        followup_due_count+=int(draft_ready)
+        if work=='followup' and not draft_ready:continue
         due_count+=int(is_due)
+        overdue=bool(is_due and due<business_date)
+        overdue_count+=int(overdue)
         if work=='due' and not is_due: continue
+        if work=='overdue' and not overdue: continue
+        if work=='today' and (not is_due or overdue): continue
         counts[current]+=1
         if stage!='all' and stage!=current: continue
         total+=1
@@ -85,17 +104,30 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
         link=None
         if bot.forum and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
-        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid))
-    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors}
+        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid,followup_text=draft or '',followup_due=draft_due or '',followup_ready=draft_ready))
+    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'followup_due_count':followup_due_count,'now_local':now_local,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor}
 
 
 def dispatch(bot, token, data):
     if not isinstance(data,dict): raise ValueError('Invalid request')
     actor=authenticate(data.get('init_data'),token,bot.admins)
     op=data.get('op')
-    if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'))
+    if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'),data.get('deal_id'))
+    if op=='reply_queue': return stable.queue(bot,actor)
+    if op=='reply_review': return stable.review_reply(bot,actor,data.get('client_id'),data.get('update_id'),data.get('note'))
+    if op=='incidents': return stable.incidents(bot,actor)
+    if op=='incident_review': return stable.review_incident(bot,actor,data.get('id'),data.get('note'))
+    if op=='preferences': return stable.preferences(bot,actor)
+    if op=='preferences_save': return stable.save_preferences(bot,actor,data.get('signature'),data.get('reminders'))
+    if op in ('followup_save','followup_finish'):
+        deal,version=data.get('id'),data.get('version')
+        if type(deal) is not int or type(version) is not int:raise ValueError('Invalid deal version')
+        visible_deal(bot,deal,actor)
+        if op=='followup_save':version=stable.save_followup(bot,actor,deal,version,data.get('text'),data.get('due_at'))
+        else:version=stable.finish_followup(bot,actor,deal,version,data.get('kind'))
+        return {'version':version}
     if op=='catalog':
-        return {'products':commerce.products(bot,actor),'templates':commerce.TEMPLATES}
+        return {'products':commerce.products(bot,actor),'templates':commerce.TEMPLATES,'preferences':stable.preferences(bot,actor)}
     if op=='product_save':
         with bot.db:
             iid=commerce.save_product(bot,actor,data)
@@ -103,6 +135,7 @@ def dispatch(bot, token, data):
     if op=='deal_create':
         with bot.db:
             iid=commerce.create_deal(bot,actor,data.get('client_id'),data.get('direction'),data.get('product_id'))
+        refresh_deal_card(bot,iid)
         return {'id':iid}
     if op in ('quote','payment'):
         deal,version=data.get('id'),data.get('version')
@@ -113,6 +146,7 @@ def dispatch(bot, token, data):
                 version=commerce.quote(bot.db,deal,version,actor,data.get('product_id'),data.get('price_rub'))
             else:
                 version=commerce.add_payment(bot,deal,version,actor,data.get('amount_rub'),data.get('note'))
+        refresh_deal_card(bot,deal)
         return {'version':version}
     if op=='invitations':
         return first_touch.registry(bot,actor)
@@ -130,6 +164,7 @@ def dispatch(bot, token, data):
         visible_deal(bot,deal,actor)
         with bot.db:
             version=change_stage(bot.db,deal,version,stage,actor,bot.admins,unrestricted=actor in bot.supervisors)
+        refresh_deal_card(bot,deal)
         return {'version':version}
     if op in ('next_action','classify'):
         deal,version=data.get('id'),data.get('version')
@@ -140,6 +175,7 @@ def dispatch(bot, token, data):
                 version=set_next_action(bot.db,deal,version,actor,data.get('action'),data.get('due_date'))
             else:
                 version=classify_general(bot.db,deal,version,actor,data.get('direction'))
+        refresh_deal_card(bot,deal)
         return {'version':version}
     if op=='assign':
         deal,target,version,profile_version=data.get('id'),data.get('operator_id'),data.get('version'),data.get('profile_version')
@@ -151,5 +187,6 @@ def dispatch(bot, token, data):
             if current[0]!=version or current[1] in ('won','lost'): raise ValueError('Stale or closed deal')
             if bot.db.execute('SELECT version FROM profiles WHERE client_id=?',(row[0],)).fetchone()[0]!=profile_version: raise ValueError('Stale client version')
             claim(bot.db,row[0],actor,bot.admins,bot.supervisors,target)
+        refresh_deal_card(bot,deal)
         return {'ok':True}
     raise ValueError('Unknown operation')

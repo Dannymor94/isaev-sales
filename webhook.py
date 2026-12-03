@@ -9,7 +9,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 from bot import API, Bot, ids
-from crm import dispatch
+from crm import dispatch, CRMAuthError
+from stable import staff_reminder_tick
+import time
 
 MAX_BODY = 2 * 1024 * 1024
 
@@ -54,6 +56,13 @@ def make_handler(bot, secret, crm_token=None):
                 if self.headers.get('Content-Type','').split(';')[0]!='application/json': return self.reply(415)
                 data=json.loads(self.rfile.read(length))
                 result=dispatch(bot,crm_token,data)
+            except CRMAuthError:
+                self.send_response(403)
+                self.send_header('X-CRM-Auth','reopen')
+                self.send_header('Cache-Control','no-store')
+                self.send_header('Content-Length','0')
+                self.end_headers()
+                return
             except PermissionError:
                 return self.reply(403)
             except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
@@ -90,6 +99,19 @@ def make_handler(bot, secret, crm_token=None):
     return Handler
 
 
+class PilotServer(HTTPServer):
+    def service_actions(self):
+        bot=getattr(self,'reminder_bot',None)
+        if not bot or not getattr(bot,'reminders_enabled',False):return
+        now=time.monotonic()
+        if now-getattr(self,'last_reminder_tick',-60)<60:return
+        self.last_reminder_tick=now
+        try:staff_reminder_tick(bot)
+        except Exception as exc:
+            bot.db.rollback()
+            logging.warning('Staff reminder tick failed (%s)',type(exc).__name__)
+
+
 def main():
     secret = os.environ['WEBHOOK_SECRET']
     if not re.fullmatch(r'[A-Za-z0-9_-]{32,256}', secret):
@@ -111,8 +133,10 @@ def main():
     if bot.forum and not api('getChat',chat_id=chat).get('is_forum'):
         raise SystemExit('FORUM_MODE requires a forum supergroup')
     crm_token=os.environ['BOT_TOKEN'] if os.getenv('CRM_ENABLED')=='1' else None
-    bot.crm_url=base.rstrip('/')+'/crm' if crm_token else None
-    with HTTPServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret, crm_token)) as server:
+    bot.crm_url=base.rstrip('/')+'/crm?v=06c' if crm_token else None
+    bot.reminders_enabled=bool(crm_token and os.getenv('STAFF_REMINDERS_ENABLED')=='1')
+    with PilotServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret, crm_token)) as server:
+        server.reminder_bot=bot
         bot.bot_username=api('getMe')['username']
         current = api('getWebhookInfo').get('url')
         if current and current != url:
