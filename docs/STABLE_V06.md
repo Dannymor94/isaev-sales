@@ -13,3 +13,6 @@ Confirmed card pin with silent notification setting and persisted acknowledgemen
 
 ## Planned followups
 One versioned draft per deal; date/time in Moscow. Due drafts appear on workday, closed deals excluded; manual completion records only manager assertion, not Telegram delivery. No customer network call. Personal signature applies to copyable templates, not automatic Reply. Optional internal daily digest: server flag STAFF_REMINDERS_ENABLED defaults off, individual admin opt-in defaults off, 09:00–20:00 MSK, at most one attempt per actor/day, journal claims before sending, uncertain never replayed. Same server thread, 8-second external timeout; service wake/availability not guaranteed, no polling-mode scheduler. No automated customer messages.
+
+## Release gates
+See [RELEASE_STABLE.md](RELEASE_STABLE.md). CI exercises exact V0.4 baseline, additive migration, restart, backup and restoration using synthetic data. Off-volume copy uses authenticated Railway CLI, not an exposed HTTP endpoint. Actual production backup and Telegram smoke remain owner-operated until access exists.
