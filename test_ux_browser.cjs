@@ -16,8 +16,10 @@ const server=http.createServer((req,res)=>{
    if(q.op==='list'){
     const counts=Object.fromEntries(stages.map(s=>[s,Number(s===deal.stage)]));
     const visible=(!q.stage||q.stage==='all'||q.stage===deal.stage)&&(!q.direction||q.direction==='all'||q.direction===deal.direction);
-    out={deals:visible?[deal]:[],limit:500,total:Number(visible),counts,stages,due_count:1,today:'2026-12-03',supervisor:true,actor_id:1,potential_rub:33000,paid_total_rub:5000,unknown_price:0};
-   }else if(q.op==='catalog')out={products:[],templates:[{name:'Приветствие',text:'Тестовый ответ'}]};
+    out={deals:visible?[deal]:[],limit:500,total:Number(visible),counts,stages,due_count:1,overdue_count:0,today:'2026-12-03',supervisor:true,actor_id:1,potential_rub:33000,paid_total_rub:5000,unknown_price:0};
+   }else if(q.op==='reply_queue')out={total:1,clients:[{client_id:2,name:deal.name,delivered:true,topic_url:deal.topic_url}]};
+   else if(q.op==='incidents')out={total:1,items:[{id:99,client:deal.name,direction:'in',created_at:'2026-12-03 00:00:00',methods:'copyMessage'}]};
+   else if(q.op==='catalog')out={products:[],templates:[{name:'Приветствие',text:'Тестовый ответ'}]};
    else if(q.op==='invitations')out={invitations:[],counts:{joined:0,prepared:0,sent_recorded:0,declined:0},intro:'Тестовое приглашение'};
    else if(q.op==='assign'){assert.equal(q.operator_id,1);assert.equal(q.version,deal.version);deal={...deal,owner_id:1,version:deal.version+1,profile_version:deal.profile_version+1};out={ok:true};}
    else if(q.op==='stage'){assert.equal(q.version,deal.version);deal={...deal,stage:q.stage,version:deal.version+1};out={version:deal.version};}
@@ -39,7 +41,7 @@ async function fit(page,width){assert.ok(await page.evaluate(()=>document.docume
    const errors=[];page.on('pageerror',e=>errors.push(String(e)));
    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'application/javascript',body:"window.Telegram={WebApp:{initData:'synthetic',ready(){},expand(){},openTelegramLink(url){window.__opened=url;}}};"}));
    await page.goto('http://127.0.0.1:'+server.address().port+'/crm');await ready(page);
-   assert.equal(await page.locator('#home .metric').count(),4);await fit(page,width);
+   assert.equal(await page.locator('#home .metric').count(),4);assert.equal(await page.locator('#home .queue-row').count(),1);await page.locator('#home .metric').first().click();await ready(page);assert.equal(await page.locator('#dialogs .queue-row').count(),1);await fit(page,width);
    assert.equal(await page.locator('#first-touch').isVisible(),false);
    await tab(page,'deals-page');assert.equal(await page.locator('#deals .deal').count(),1);assert.equal(await page.locator('#deals .column').count(),7);assert.equal(await page.locator('#deals .column[data-stage="new"] .deal').count(),1);await page.getByRole('button',{name:'Взять в работу',exact:true}).click();await ready(page);assert.equal(deal.owner_id,1);assert.equal(await page.locator('#summary button[data-stage="won"]').count(),1);await fit(page,width);
    await page.locator('#summary button[data-stage="awaiting_payment"]').click();await ready(page);assert.equal(await page.locator('#deals .deal').count(),0);

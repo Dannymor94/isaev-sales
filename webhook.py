@@ -118,7 +118,7 @@ def main():
     if bot.forum and not api('getChat',chat_id=chat).get('is_forum'):
         raise SystemExit('FORUM_MODE requires a forum supergroup')
     crm_token=os.environ['BOT_TOKEN'] if os.getenv('CRM_ENABLED')=='1' else None
-    bot.crm_url=base.rstrip('/')+'/crm?v=05' if crm_token else None
+    bot.crm_url=base.rstrip('/')+'/crm?v=06' if crm_token else None
     with HTTPServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret, crm_token)) as server:
         bot.bot_username=api('getMe')['username']
         current = api('getWebhookInfo').get('url')

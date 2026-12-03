@@ -12,7 +12,8 @@ const boardHint=document.getElementById('board-hint');
 const boardStages=['new','working','offered','awaiting_payment','won','deferred','lost'];
 const allWork=document.getElementById('all-work'), dueWork=document.getElementById('due-work');
 const labels={general:'Общие обращения',tours:'Туры',consultations:'Консультации',books:'Книги',yoga:'Йога',new:'Новый',working:'В работе',offered:'Предложение',awaiting_payment:'Ожидает оплаты',won:'Успешно',lost:'Отказ',deferred:'Отложено'};
-let busy=false, expired=false, dragged=null;
+let busy=false, expired=false, dragged=null, queueOnly=false;
+const incidentsPage=document.getElementById('incidents');
 const shortStages={new:'Новый',working:'В работе',offered:'Предл.',awaiting_payment:'К оплате',won:'Успешно',deferred:'Отложено',lost:'Отказ'};
 const reauth=document.getElementById('reauth'), reopen=document.getElementById('reopen');
 let catalogData={products:[],templates:[]};
@@ -40,6 +41,7 @@ function show(next,filters={}){
   if(next==='deals-page'){
     stage=filters.stage||'all';work=filters.work||'all';direction.value=filters.direction||'all';search.value=filters.search||'';expanded=filters.id??null;
   }
+  if(next==='dialogs')queueOnly=Boolean(filters.queue);
   openTab(next);run(load);
 }
 function openDeal(d){
@@ -110,9 +112,9 @@ function cardFor(d,data){
 function render(data){
   list.replaceChildren();summary.replaceChildren();list.className='';
   boardHint.hidden=view!=='kanban';
-  const activeFilters=[direction.value!=='all'?labels[direction.value]:null,stage!=='all'?labels[stage]:null,search.value?'Поиск':null,work==='due'?'Сегодня':null].filter(Boolean);
+  const activeFilters=[direction.value!=='all'?labels[direction.value]:null,stage!=='all'?labels[stage]:null,search.value?'Поиск':null,work==='due'?'Сегодня и просрочено':work==='overdue'?'Просрочено':null].filter(Boolean);
   filterTitle.textContent=filterBox.open?(activeFilters.length?'Фильтры: '+activeFilters.join(' · '):'Фильтры и поиск'):(activeFilters.length?'Фильтры · '+activeFilters.length:'Фильтры');filterTitle.title=activeFilters.join(' · ');
-  allWork.setAttribute('aria-pressed',String(work==='all'));dueWork.setAttribute('aria-pressed',String(work==='due'));dueWork.textContent='Сегодня · '+data.due_count;
+  allWork.setAttribute('aria-pressed',String(work==='all'));dueWork.setAttribute('aria-pressed',String(work!=='all'));dueWork.textContent=(work==='overdue'?'Просрочено · '+data.overdue_count:'Сегодня · '+data.due_count);
   stageFilter.replaceChildren();for(const s of ['all',...data.stages]){const opt=el('option',s==='all'?'Все стадии':labels[s]);opt.value=s;stageFilter.append(opt);}stageFilter.value=stage;
   for(const b of document.querySelectorAll('#views button'))b.setAttribute('aria-pressed',String(b.dataset.view===view));
   const total=Object.values(data.counts).reduce((a,b)=>a+b,0);
@@ -139,21 +141,58 @@ function render(data){
 function miniRow(parent,d,subtitle,handler){
   const btn=el('button',undefined,'mini-row'),names=el('span',d.name);names.append(el('small',subtitle));btn.append(names,el('span','›'));btn.type='button';btn.addEventListener('click',handler);parent.append(btn);
 }
-function renderHome(data,due){
-  const page=document.getElementById('home');page.replaceChildren();
-  const hero=el('div',undefined,'hero');hero.append(el('p','К получению · активные сделки','sub'),el('strong',money(data.potential_rub)),el('p','Получено (нетто): '+money(data.paid_total_rub),'sub'));
-  if(data.unknown_price)hero.append(el('p','Без указанной цены: '+data.unknown_price,'sub'));page.append(hero);
-  const metrics=el('div',undefined,'metrics');
-  for(const [name,n,filter] of [['Новые',data.counts.new,{stage:'new'}],['Сегодня',data.due_count,{work:'due'}],['В работе',data.counts.working,{stage:'working'}],['Ожидают оплаты',data.counts.awaiting_payment,{stage:'awaiting_payment'}]]){
-    const b=el('button',undefined,'metric');b.dataset.stage=filter.stage||'deferred';b.type='button';b.append(el('span',name),el('b',String(n)));b.addEventListener('click',()=>show('deals-page',filter));metrics.append(b);
-  }page.append(metrics,el('h2','Требуют внимания'));
-  for(const d of due.deals.slice(0,5))miniRow(page,d,d.next_action+' · '+d.due_date,()=>openDeal(d));
-  if(!due.deals.length)page.append(el('p','Нет задач на сегодня.','empty'));
-  page.append(el('h2','Последние сделки'));for(const d of data.deals.slice(0,5))miniRow(page,d,(d.product_name||labels[d.direction])+' · '+labels[d.stage],()=>openDeal(d));
-  if(!data.deals.length)page.append(el('p','Пока нет сделок.','empty'));
+function openQueued(q){
+  if(q.topic_url&&/^https:\/\/t\.me\/c\/[0-9]+\/[0-9]+$/.test(q.topic_url))app.openTelegramLink(q.topic_url);
+  else{view='list';show('deals-page',{search:String(q.client_id)});}
 }
-function renderClients(data,dialogs){
+function renderQueue(parent,queue,limit=500){
+  for(const q of queue.clients.slice(0,limit)){
+    miniRow(parent,q,q.delivered?'Ждёт ответа':'Доставка требует проверки',()=>openQueued(q));
+    parent.lastElementChild.classList.add('queue-row');
+    if(!q.delivered)parent.lastElementChild.classList.add('pending-delivery');
+  }
+  if(!queue.total)parent.append(el('p','Нет новых обращений без ответа.','empty'));
+}
+function renderHome(data,due,queue,incidents){
+  const page=document.getElementById('home');page.replaceChildren();
+  const metrics=el('div',undefined,'metrics workday-metrics');
+  for(const [name,n,color,fn] of [
+    ['Ждут ответа',queue.total,'new',()=>show('dialogs',{queue:true})],
+    ['Задачи сегодня',Math.max(0,data.due_count-data.overdue_count),'working',()=>show('deals-page',{work:'due'})],
+    ['Просрочено',data.overdue_count,'lost',()=>show('deals-page',{work:'overdue'})],
+    ['К оплате',data.counts.awaiting_payment,'awaiting_payment',()=>show('deals-page',{stage:'awaiting_payment'})]]){
+    const b=el('button',undefined,'metric');b.dataset.stage=color;b.type='button';b.append(el('span',name),el('b',String(n)));b.addEventListener('click',fn);metrics.append(b);
+  }page.append(metrics);
+  if(incidents&&incidents.total){
+    const alert=el('div',undefined,'panel workday-alert');alert.append(el('strong','Требуют проверки: '+incidents.total),el('p','Есть операции с неподтверждённым результатом. Не отправляйте их повторно вслепую.','sub'));
+    actionButton(alert,'Проверить доставку',()=>show('more'));page.append(alert);
+  }
+  page.append(el('h2','Ждут ответа','workday-title'));renderQueue(page,queue,5);
+  if(queue.total>5)actionButton(page,'Все ожидающие',()=>show('dialogs',{queue:true}));
+  page.append(el('h2','Задачи к выполнению','workday-title'));
+  for(const d of due.deals.slice(0,5))miniRow(page,d,d.next_action+' · '+d.due_date,()=>openDeal(d));
+  if(!due.deals.length)page.append(el('p','Нет задач к выполнению.','empty'));
+  const hero=el('details',undefined,'hero finance-summary');hero.append(el('summary','Финансы'),el('p','К получению · активные сделки','sub'),el('strong',money(data.potential_rub)),el('p','Получено (нетто): '+money(data.paid_total_rub),'sub'));
+  if(data.unknown_price)hero.append(el('p','Без указанной цены: '+data.unknown_price,'sub'));page.append(hero);
+  page.append(el('p','Очередь учитывает обращения, полученные после обновления Stable.','queue-note'));
+}
+function renderIncidents(data){
+  incidentsPage.replaceChildren();incidentsPage.hidden=false;
+  const panel=el('details',undefined,'panel');panel.open=Boolean(data.total);panel.append(el('summary','Контроль доставки · '+data.total));
+  panel.append(el('p','Проверка вручную. Отметка проверки не подтверждает доставку и не повторяет отправку.','sub'));
+  for(const item of data.items){
+    const row=el('div',undefined,'incident-item');row.append(el('strong',item.client||'Клиент не определён'),el('p',(item.direction==='in'?'Входящее':item.direction==='out'?'Исходящее':'Операция')+' · '+item.created_at+' UTC','sub'),el('p','Событие #'+item.id+(item.methods?' · '+item.methods:''),'sub'));
+    const note=el('input');note.maxLength=240;note.placeholder='Результат ручной проверки';note.setAttribute('aria-label','Результат проверки '+item.id);row.append(note);
+    actionButton(row,'Отметить проверенным',()=>{if(!note.value.trim()){status.textContent='Укажите результат проверки.';return;}run(async()=>{await call('incident_review',{id:item.id,note:note.value});await load();});});
+    panel.append(row);
+  }
+  if(!data.total)panel.append(el('p','Нет непроверенных операций.','empty'));
+  if(data.total>data.items.length)panel.append(el('p','Показаны первые '+data.items.length+' операций.','sub'));
+  incidentsPage.append(panel);
+}
+function renderClients(data,dialogs,queue){
   const page=document.getElementById(dialogs?'dialogs':'contact-list');page.replaceChildren();
+  if(dialogs){const controls=el('div',undefined,'toolbar');actionButton(controls,'Ждут ответа · '+queue.total,()=>show('dialogs',{queue:true}));actionButton(controls,'Все клиенты',()=>show('dialogs'));page.append(controls);if(queueOnly){renderQueue(page,queue);return;}}
   const seen=new Set();page.append(el('p',dialogs?'Один клиент — одна тема Telegram.':'Клиенты с зарегистрированными сделками.','sub'));
   if(dialogs&&!data.deals.some(d=>d.topic_url))page.append(el('p','Клиентские темы ещё не подключены. Переписка пока в общей группе.','panel'));
   for(const d of data.deals){if(seen.has(d.client_id))continue;seen.add(d.client_id);const n=data.deals.filter(x=>x.client_id===d.client_id).length;
@@ -270,17 +309,17 @@ async function load(){
     catalogData=await call('catalog');render(data);return;
   }
   const data=await call('list');
-  if(requested==='home')renderHome(data,await call('list',{work:'due'}));
-  else if(requested==='dialogs')renderClients(data,true);
+  if(requested==='home'){const due=await call('list',{work:'due'}),queue=await call('reply_queue');renderHome(data,due,queue,data.supervisor?await call('incidents'):null);}
+  else if(requested==='dialogs')renderClients(data,true,await call('reply_queue'));
   else if(requested==='contacts'){renderClients(data,false);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();}
-  else if(requested==='more'){catalogData=await call('catalog');renderCatalog(data);}
+  else if(requested==='more'){incidentsPage.replaceChildren();incidentsPage.hidden=true;if(data.supervisor)renderIncidents(await call('incidents'));catalogData=await call('catalog');renderCatalog(data);}
 }
 async function run(action){
   if(busy||expired)return;
   busy=true;status.textContent='Загрузка…';
   for(const x of document.querySelectorAll('button,input,select'))x.disabled=true;
   try{await action();status.textContent='';}
-  catch(e){for(const id of ['home','dialogs','contact-list','deals','summary','first-touch','catalog'])document.getElementById(id).replaceChildren();count.textContent='';status.textContent=e.message||'Ошибка';if(e.expired)showReauth();}
+  catch(e){for(const id of ['home','dialogs','contact-list','deals','summary','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();count.textContent='';status.textContent=e.message||'Ошибка';if(e.expired)showReauth();}
   finally{busy=false;for(const x of document.querySelectorAll('button,input,select'))x.disabled=(expired&&x!==reopen)||x.dataset.closed==='true';}
 }
 if(!app?.initData){status.textContent='Откройте CRM командой /crm в личном чате с ботом.';for(const x of document.querySelectorAll('button,input,select'))x.disabled=true;}

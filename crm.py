@@ -11,6 +11,7 @@ from topics import claim, refresh_deal_card
 from sales import today, set_next_action, classify_general
 import first_touch
 import commerce
+import stable
 
 
 class CRMAuthError(PermissionError):
@@ -53,9 +54,10 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
     if direction!='all' and direction not in DEAL_DIRECTIONS: raise ValueError('Unknown direction')
     if stage!='all' and stage not in STAGES: raise ValueError('Unknown stage')
     if not isinstance(search,str) or len(search)>120: raise ValueError('Invalid search')
-    if work not in ('all','due'): raise ValueError('Invalid work filter')
+    if work not in ('all','due','overdue'): raise ValueError('Invalid work filter')
     business_date=today()
     due_count=0
+    overdue_count=0
     potential=0
     paid_total=0
     unknown_price=0
@@ -77,7 +79,10 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
         if query and query not in haystack: continue
         is_due=bool(due and due<=business_date and current not in ('won','lost'))
         due_count+=int(is_due)
+        overdue=bool(is_due and due<business_date)
+        overdue_count+=int(overdue)
         if work=='due' and not is_due: continue
+        if work=='overdue' and not overdue: continue
         counts[current]+=1
         if stage!='all' and stage!=current: continue
         total+=1
@@ -90,7 +95,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
         if bot.forum and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
         records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid))
-    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor}
+    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor}
 
 
 def dispatch(bot, token, data):
@@ -98,6 +103,9 @@ def dispatch(bot, token, data):
     actor=authenticate(data.get('init_data'),token,bot.admins)
     op=data.get('op')
     if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'))
+    if op=='reply_queue': return stable.queue(bot,actor)
+    if op=='incidents': return stable.incidents(bot,actor)
+    if op=='incident_review': return stable.review_incident(bot,actor,data.get('id'),data.get('note'))
     if op=='catalog':
         return {'products':commerce.products(bot,actor),'templates':commerce.TEMPLATES}
     if op=='product_save':
