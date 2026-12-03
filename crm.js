@@ -12,7 +12,9 @@ const boardHint=document.getElementById('board-hint');
 const boardStages=['new','working','offered','awaiting_payment','won','deferred','lost'];
 const allWork=document.getElementById('all-work'), dueWork=document.getElementById('due-work');
 const labels={general:'Общие обращения',tours:'Туры',consultations:'Консультации',books:'Книги',yoga:'Йога',new:'Новый',working:'В работе',offered:'Предложение',awaiting_payment:'Ожидает оплаты',won:'Успешно',lost:'Отказ',deferred:'Отложено'};
-let busy=false;
+let busy=false, expired=false, dragged=null;
+const shortStages={new:'Новый',working:'В работе',offered:'Предл.',awaiting_payment:'К оплате',won:'Успешно',deferred:'Отложено',lost:'Отказ'};
+const reauth=document.getElementById('reauth'), reopen=document.getElementById('reopen');
 let catalogData={products:[],templates:[]};
 const catalog=document.getElementById('catalog');
 const money=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:0}).format(n);
@@ -20,11 +22,12 @@ const firstTouch=document.getElementById('first-touch');
 function el(tag,text,cls){const node=document.createElement(tag); if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
 async function call(op,extra={}){
   const res=await fetch('/crm/api',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({op,init_data:app.initData,...extra})});
-  if(res.status===403)throw Error('Доступ запрещён или сеанс истёк. Откройте CRM заново из бота.');
+  if(res.status===403){const e=Error('Доступ запрещён.');e.expired=res.headers.get('X-CRM-Auth')==='reopen';if(e.expired)e.message='Сеанс завершён. Откройте CRM заново.';throw e;}
   if(res.status===409)throw Error('Данные изменились или операция недопустима. Обновите список.');
   if(!res.ok)throw Error('Не удалось получить подтверждение. Обновите список.');
   return res.json();
 }
+function showReauth(){expired=true;for(const id of pages)document.getElementById(id).hidden=true;reauth.hidden=false;document.querySelector('nav').hidden=true;refresh.hidden=true;window.scrollTo(0,0);}
 function openTab(next){
   tab=next;
   for(const id of pages)document.getElementById(id).hidden=id!==next;
@@ -33,7 +36,7 @@ function openTab(next){
   window.scrollTo(0,0);
 }
 function show(next,filters={}){
-  if(busy)return;
+  if(busy||expired)return;
   if(next==='deals-page'){
     stage=filters.stage||'all';work=filters.work||'all';direction.value=filters.direction||'all';search.value=filters.search||'';expanded=filters.id??null;
   }
@@ -43,21 +46,38 @@ function openDeal(d){
   view='list';
   show('deals-page',{direction:d.direction,search:String(d.client_id),id:d.id});
 }
+function moveDeal(d,next){
+  if(busy||expired||next===d.stage||['won','lost'].includes(d.stage)||!boardStages.includes(next))return;
+  if(['won','lost'].includes(next)&&!window.confirm('Закрыть сделку: '+labels[next]+'?'))return;
+  run(async()=>{await call('stage',{id:d.id,version:d.version,stage:next});if(stage!=='all')stage=next;await load();});
+}
+function acceptDrop(node,next){
+  node.addEventListener('dragover',e=>{if(dragged&&!busy&&!expired&&dragged.stage!==next){e.preventDefault();e.dataTransfer.dropEffect='move';node.classList.add('drag-target');}});
+  node.addEventListener('dragleave',e=>{if(!node.contains(e.relatedTarget))node.classList.remove('drag-target');});
+  node.addEventListener('drop',e=>{e.preventDefault();node.classList.remove('drag-target');const d=dragged;dragged=null;if(d)moveDeal(d,next);});
+}
 function cardFor(d,data){
     const card=el('article',undefined,'deal');card.dataset.dealId=String(d.id);card.dataset.stage=d.stage;
+    if(view==='kanban'&&!['won','lost'].includes(d.stage)){card.draggable=true;card.addEventListener('dragstart',e=>{if(busy||expired||e.target.closest('button,input,select,textarea,summary')){e.preventDefault();return;}dragged=d;e.dataTransfer.setData('text/plain',String(d.id));e.dataTransfer.effectAllowed='move';card.classList.add('dragging');});card.addEventListener('dragend',()=>{dragged=null;card.classList.remove('dragging');document.querySelectorAll('.drag-target').forEach(x=>x.classList.remove('drag-target'));});}
     const head=el('div',undefined,'deal-head'), names=el('div');
-    names.append(el('h2',d.name),el('p',(d.product_name||labels[d.direction]||d.direction),'sub'));head.append(names,el('span',d.price_rub===null?'—':money(d.price_rub),'amount'));card.append(head);
+    names.append(el('h2',d.name));const dirTag=el('span',labels[d.direction]||d.direction,'direction-tag');dirTag.dataset.direction=d.direction;names.append(dirTag);if(d.product_name)names.append(el('p',d.product_name,'sub'));head.append(names,el('span',d.price_rub===null?'—':money(d.price_rub),'amount'));card.append(head);
     // The stage select is the single status control; its border follows the stage.
     if(d.next_action)card.append(el('p',d.next_action+' · '+d.due_date,d.is_due?'due':'sub'));
     const actions=el('div',undefined,'actions'), select=el('select');
     select.setAttribute('aria-label','Статус сделки '+d.id);
     for(const s of data.stages){const option=el('option',labels[s]||s);option.value=s;select.append(option);}
     select.value=d.stage;select.className='stage-select';select.style.borderColor='var(--stage)';select.dataset.closed=String(['won','lost'].includes(d.stage));select.disabled=select.dataset.closed==='true';
-    select.addEventListener('change',()=>run(async()=>{await call('stage',{id:d.id,version:d.version,stage:select.value});await load();}));actions.append(select);
+    select.addEventListener('change',()=>{const next=select.value;select.value=d.stage;moveDeal(d,next);});actions.append(select);
     if(d.topic_url && /^https:\/\/t\.me\/c\/[0-9]+\/[0-9]+$/.test(d.topic_url)){
       const button=el('button','Переписка','chat-link');button.type='button';button.addEventListener('click',()=>app.openTelegramLink(d.topic_url));actions.append(button);
     }
     card.append(actions);
+    const quick=el('div',undefined,'quick-actions');
+    if(!['won','lost'].includes(d.stage)&&data.supervisor&&Number.isInteger(data.actor_id)&&!d.owner_id){
+      actionButton(quick,'Взять в работу',()=>run(async()=>{await call('assign',{id:d.id,version:d.version,profile_version:d.profile_version,operator_id:data.actor_id});await load();}));
+    }
+    if(d.is_due&&d.next_action&&!['won','lost'].includes(d.stage))actionButton(quick,'Задача выполнена',()=>{if(window.confirm('Отметить задачу выполненной?'))run(async()=>{await call('next_action',{id:d.id,version:d.version,action:'',due_date:''});await load();});});
+    if(quick.childElementCount)card.append(quick);
     const details=el('details',undefined,'detail-box');details.open=expanded===d.id;details.addEventListener('toggle',()=>{if(details.open)expanded=d.id;else if(expanded===d.id)expanded=null;});
     details.append(el('summary','Детали сделки'));
     const body=el('div');details.append(body);
@@ -91,19 +111,19 @@ function render(data){
   list.replaceChildren();summary.replaceChildren();list.className='';
   boardHint.hidden=view!=='kanban';
   const activeFilters=[direction.value!=='all'?labels[direction.value]:null,stage!=='all'?labels[stage]:null,search.value?'Поиск':null,work==='due'?'Сегодня':null].filter(Boolean);
-  filterTitle.textContent=activeFilters.length?'Фильтры: '+activeFilters.join(' · '):'Фильтры и поиск';
+  filterTitle.textContent=filterBox.open?(activeFilters.length?'Фильтры: '+activeFilters.join(' · '):'Фильтры и поиск'):(activeFilters.length?'Фильтры · '+activeFilters.length:'Фильтры');filterTitle.title=activeFilters.join(' · ');
   allWork.setAttribute('aria-pressed',String(work==='all'));dueWork.setAttribute('aria-pressed',String(work==='due'));dueWork.textContent='Сегодня · '+data.due_count;
   stageFilter.replaceChildren();for(const s of ['all',...data.stages]){const opt=el('option',s==='all'?'Все стадии':labels[s]);opt.value=s;stageFilter.append(opt);}stageFilter.value=stage;
   for(const b of document.querySelectorAll('#views button'))b.setAttribute('aria-pressed',String(b.dataset.view===view));
   const total=Object.values(data.counts).reduce((a,b)=>a+b,0);
   for(const s of ['all',...boardStages.filter(s=>data.stages.includes(s))]){
-    const b=el('button');b.dataset.stage=s;b.append(el('span',s==='all'?'Все':labels[s]),el('b',String(s==='all'?total:data.counts[s])));b.type='button';b.setAttribute('aria-pressed',String(stage===s));b.addEventListener('click',()=>{stage=stage===s?'all':s;run(load);});summary.append(b);
+    const b=el('button');b.dataset.stage=s;b.append(el('span',s==='all'?'Все':shortStages[s]),el('b',String(s==='all'?total:data.counts[s])));b.setAttribute('aria-label',(s==='all'?'Все':labels[s])+' · '+(s==='all'?total:data.counts[s]));if(s!=='all')acceptDrop(b,s);b.type='button';b.setAttribute('aria-pressed',String(stage===s));b.addEventListener('click',()=>{stage=stage===s?'all':s;run(load);});summary.append(b);
   }
   count.textContent='Сделок: '+data.total+(data.total>data.deals.length?' · показано '+data.deals.length:'');
   if(view==='kanban'){
     list.className='kanban';
     for(const s of boardStages.filter(s=>data.stages.includes(s)&&(stage==='all'||s===stage))){
-      const col=el('section',undefined,'column');col.dataset.stage=s;const heading=el('h3',labels[s]);heading.append(el('b',String(data.counts[s])));col.append(heading);
+      const col=el('section',undefined,'column');col.dataset.stage=s;acceptDrop(col,s);const heading=el('h3',labels[s]);heading.append(el('b',String(data.counts[s])));col.append(heading);
       const ds=data.deals.filter(d=>d.stage===s);const known=ds.filter(d=>d.price_rub!==null);if(known.length)col.append(el('p','Сумма показанных: '+money(known.reduce((a,d)=>a+d.price_rub,0)),'board-money'));for(const d of ds)col.append(cardFor(d,data));
       if(!ds.length)col.append(el('p','Нет сделок','empty'));list.append(col);
     }
@@ -256,16 +276,18 @@ async function load(){
   else if(requested==='more'){catalogData=await call('catalog');renderCatalog(data);}
 }
 async function run(action){
-  if(busy)return;
+  if(busy||expired)return;
   busy=true;status.textContent='Загрузка…';
   for(const x of document.querySelectorAll('button,input,select'))x.disabled=true;
   try{await action();status.textContent='';}
-  catch(e){for(const id of ['home','dialogs','contact-list','deals','summary','first-touch','catalog'])document.getElementById(id).replaceChildren();count.textContent='';status.textContent=e.message||'Ошибка';}
-  finally{busy=false;for(const x of document.querySelectorAll('button,input,select'))x.disabled=x.dataset.closed==='true';}
+  catch(e){for(const id of ['home','dialogs','contact-list','deals','summary','first-touch','catalog'])document.getElementById(id).replaceChildren();count.textContent='';status.textContent=e.message||'Ошибка';if(e.expired)showReauth();}
+  finally{busy=false;for(const x of document.querySelectorAll('button,input,select'))x.disabled=(expired&&x!==reopen)||x.dataset.closed==='true';}
 }
 if(!app?.initData){status.textContent='Откройте CRM командой /crm в личном чате с ботом.';for(const x of document.querySelectorAll('button,input,select'))x.disabled=true;}
 else{
  app.ready();app.expand();
+ reopen.addEventListener('click',()=>{if(typeof app.close==='function')app.close();else status.textContent='Закройте окно и отправьте /crm в боте.';});
+ filterBox.addEventListener('toggle',()=>{filterTitle.textContent=filterBox.open?'Фильтры и поиск':'Фильтры'+(filterTitle.title?' · '+filterTitle.title.split(' · ').length:'');});
  for(const b of document.querySelectorAll('nav button'))b.addEventListener('click',()=>show(b.dataset.tab));
  for(const b of document.querySelectorAll('#views button'))b.addEventListener('click',()=>{view=b.dataset.view;run(load);});
  resetFilters.addEventListener('click',()=>{stage='all';work='all';direction.value='all';search.value='';expanded=null;filterBox.open=false;run(load);});

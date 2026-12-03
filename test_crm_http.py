@@ -78,6 +78,14 @@ class CRMHTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/health?probe=1','GET')[0],200)
         self.assertEqual(self.request('/crm/unknown?x=1','GET')[0],404)
 
+    def test_expired_session_is_distinguished(self):
+        status,headers,_=self.request(data={'op':'list','init_data':sign(1,1)})
+        self.assertEqual(status,403)
+        self.assertEqual(headers['X-CRM-Auth'],'reopen')
+        status,headers,_=self.rpc('stage',actor=4,id=1,version=0,stage='working')
+        self.assertEqual(status,403)
+        self.assertNotIn('X-CRM-Auth',headers)
+
     def test_request_constraints(self):
         self.assertEqual(self.request(data={'op':'list'},ctype='text/plain')[0],415)
         self.assertEqual(self.request(data={'padding':'x'*17000})[0],413)

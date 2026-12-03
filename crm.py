@@ -13,9 +13,13 @@ import first_touch
 import commerce
 
 
+class CRMAuthError(PermissionError):
+    pass
+
+
 def authenticate(init_data, token, admins, now=None):
     if not isinstance(init_data,str) or not 1<=len(init_data)<=8192:
-        raise PermissionError('Missing Telegram authorization')
+        raise CRMAuthError('Missing Telegram authorization')
     try:
         pairs=parse_qsl(init_data,strict_parsing=True,max_num_fields=32)
         values=dict(pairs)
@@ -32,7 +36,7 @@ def authenticate(init_data, token, admins, now=None):
         if type(actor) is not int or actor not in admins: raise ValueError()
         return actor
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
-        raise PermissionError('Invalid Telegram authorization') from None
+        raise CRMAuthError('Invalid Telegram authorization') from None
 
 
 def visible_deal(bot, deal, actor):
@@ -86,7 +90,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all'):
         if bot.forum and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
         records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid))
-    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors}
+    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor}
 
 
 def dispatch(bot, token, data):

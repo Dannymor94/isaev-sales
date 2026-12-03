@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 from bot import API, Bot, ids
-from crm import dispatch
+from crm import dispatch, CRMAuthError
 
 MAX_BODY = 2 * 1024 * 1024
 
@@ -54,6 +54,13 @@ def make_handler(bot, secret, crm_token=None):
                 if self.headers.get('Content-Type','').split(';')[0]!='application/json': return self.reply(415)
                 data=json.loads(self.rfile.read(length))
                 result=dispatch(bot,crm_token,data)
+            except CRMAuthError:
+                self.send_response(403)
+                self.send_header('X-CRM-Auth','reopen')
+                self.send_header('Cache-Control','no-store')
+                self.send_header('Content-Length','0')
+                self.end_headers()
+                return
             except PermissionError:
                 return self.reply(403)
             except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
@@ -111,7 +118,7 @@ def main():
     if bot.forum and not api('getChat',chat_id=chat).get('is_forum'):
         raise SystemExit('FORUM_MODE requires a forum supergroup')
     crm_token=os.environ['BOT_TOKEN'] if os.getenv('CRM_ENABLED')=='1' else None
-    bot.crm_url=base.rstrip('/')+'/crm' if crm_token else None
+    bot.crm_url=base.rstrip('/')+'/crm?v=05' if crm_token else None
     with HTTPServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret, crm_token)) as server:
         bot.bot_username=api('getMe')['username']
         current = api('getWebhookInfo').get('url')
