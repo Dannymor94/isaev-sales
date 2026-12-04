@@ -13,6 +13,7 @@ const boardStages=['new','working','offered','awaiting_payment','won','deferred'
 const allWork=document.getElementById('all-work'), dueWork=document.getElementById('due-work');
 const labels={general:'Общие обращения',tours:'Туры',consultations:'Консультации',books:'Книги',yoga:'Йога',new:'Новый',working:'В работе',offered:'Предложение',awaiting_payment:'Ожидает оплаты',won:'Успешно',lost:'Отказ',deferred:'Отложено'};
 let busy=false, expired=false, stale=false, dragged=null, queueOnly=false;
+let crmSession=null;
 const recovery=document.getElementById('draft-recovery');
 let recovered=[];
 const incidentsPage=document.getElementById('incidents');
@@ -27,14 +28,18 @@ let prospectSearch='',prospectOffset=0;
 const clientProfile=document.getElementById('client-profile');
 let selectedClient=null,clientSearch='',clientOffset=0,clientDealOffset=0,clientHistoryOffset=0;
 function el(tag,text,cls){const node=document.createElement(tag); if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
-async function call(op,extra={}){
-  const res=await fetch('/crm/api',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({op,init_data:app.initData,...extra})});
+async function rpc(op,auth,extra={}){
+  const res=await fetch('/crm/api',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({op,...auth,...extra})});
   if(res.status===403){const e=Error('Доступ запрещён.');e.denied=true;e.expired=res.headers.get('X-CRM-Auth')==='reopen';if(e.expired)e.message='Сеанс завершён. Откройте CRM заново.';throw e;}
   if(res.status===409)throw Error('Данные изменились или операция недопустима. Обновите список.');
   if(!res.ok)throw Error('Не удалось получить подтверждение. Обновите список.');
   return res.json();
 }
-function showReauth(){expired=true;stale=false;recovered=[];recovery.replaceChildren();recovery.hidden=true;for(const id of pages)document.getElementById(id).hidden=true;reauth.hidden=false;document.querySelector('nav').hidden=true;refresh.hidden=true;window.scrollTo(0,0);}
+async function call(op,extra={}){
+  if(!crmSession){const result=await rpc('session_start',{init_data:app.initData});if(typeof result.session!=='string'||!result.session)throw Error('Не удалось открыть защищённый сеанс.');crmSession=result.session;}
+  return rpc(op,{session:crmSession},extra);
+}
+function showReauth(){crmSession=null;expired=true;stale=false;recovered=[];recovery.replaceChildren();recovery.hidden=true;for(const id of pages)document.getElementById(id).hidden=true;reauth.hidden=false;document.querySelector('nav').hidden=true;refresh.hidden=true;window.scrollTo(0,0);}
 function openTab(next){
   tab=next;
   for(const id of pages)document.getElementById(id).hidden=id!==next;
@@ -473,6 +478,18 @@ function renderTemplateEditor(parent,items){
   form(null);for(const item of items)form(item);
   parent.append(panel);
 }
+function renderKizinka(parent,data,supervisor){
+  const panel=el('details',undefined,'panel');panel.append(el('summary','Сценарий · Кизинка'));
+  panel.append(el('p','Ручной сценарий общения на Вы, без давления. Перед использованием проверьте согласие, актуальные ссылки и условия. Не отправляет сообщения автоматически.','sub'));
+  for(const item of data.items){
+    const row=el('details',undefined,'task');row.append(el('summary',item.name),el('p',item.guide,'sub'));
+    const draft=el('textarea');draft.value=item.text;draft.setAttribute('aria-label',item.name);row.append(draft);
+    actionButton(row,'Копировать текст',async()=>{if(draft.value.includes('[актуальная ссылка')||draft.value.includes('[персональная ссылка')){status.textContent='Сначала вставьте проверенную ссылку.';return;}try{await navigator.clipboard.writeText(draft.value);status.textContent='Скопировано. Проверьте согласие перед отправкой.';}catch{draft.focus();draft.select();status.textContent='Скопируйте выделенный текст.';}});
+    if(supervisor)actionButton(row,'Добавить в шаблоны',()=>{if(!draft.value.trim()){status.textContent='Введите текст.';return;}if(draft.value.includes('[актуальная ссылка')||draft.value.includes('[персональная ссылка')){status.textContent='Сначала заполните ссылку. Персональные ссылки не сохраняйте в общих шаблонах.';return;}if(item.key==='bot'){status.textContent='Персональная ссылка должна оставаться только у конкретного клиента.';return;}run(async()=>{await call('template_save',{name:item.name,text:draft.value,active:true});await load();});});
+    panel.append(row);
+  }
+  parent.append(panel);
+}
 function renderDiagnostics(parent,d){
   const panel=el('details',undefined,'panel');panel.append(el('summary','Состояние системы'));
   for(const [name,n] of [['Неопределённые операции',d.unknown_updates],['Проблемные темы',d.unknown_topics],['Проблемные карточки',d.unknown_cards],['Ждут ответа',d.waiting],['Неопределённые служебные сводки',d.staff_reminder_unknown],['Восстановлено тем',d.topic_recoveries],['Восстановлено карточек',d.card_recoveries]])
@@ -536,7 +553,8 @@ async function load(){
       prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();
     }
   }
-  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);if(diag)renderDiagnostics(catalog,diag);}
+  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;const playbook=await call('kizinka_playbook');catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);renderKizinka(catalog,playbook,data.supervisor);if(diag)renderDiagnostics(catalog,diag);
+    const signout=actionButton(catalog,'Завершить сеанс',()=>run(async()=>{await call('session_end');clearPrivate();showReauth();}));}
 }
 async function run(action,{refreshOnly=false}={}){
   if(busy||expired||(stale&&!refreshOnly))return;

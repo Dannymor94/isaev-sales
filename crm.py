@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import time
+import secrets
 from urllib.parse import parse_qsl
 from core import DIRECTIONS, DEAL_DIRECTIONS, STAGES, change_stage
 from topics import claim, refresh_deal_card, refresh_card, recover_confirmed_topic, recover_confirmed_card
@@ -40,6 +41,53 @@ def authenticate(init_data, token, admins, now=None):
         return actor
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
         raise CRMAuthError('Invalid Telegram authorization') from None
+
+
+SESSION_MAX_AGE=2*60*60
+SESSION_IDLE=30*60
+SESSION_LIMIT=128
+SESSION_PER_ACTOR=4
+
+
+def _sessions(bot):
+    if not hasattr(bot,'crm_sessions'):bot.crm_sessions={}
+    return bot.crm_sessions
+
+
+def _prune(bot,now):
+    sessions=_sessions(bot)
+    for key,(actor,created,last) in list(sessions.items()):
+        if actor not in bot.admins or now-created>=SESSION_MAX_AGE or now-last>=SESSION_IDLE:
+            del sessions[key]
+    return sessions
+
+
+def start_session(bot,token,init_data):
+    actor=authenticate(init_data,token,bot.admins)
+    now=time.monotonic()
+    sessions=_prune(bot,now)
+    own=sorted((created,key) for key,(uid,created,last) in sessions.items() if uid==actor)
+    while len(own)>=SESSION_PER_ACTOR:
+        _,key=own.pop(0);del sessions[key]
+    if len(sessions)>=SESSION_LIMIT:raise ValueError('Too many sessions')
+    secret=secrets.token_urlsafe(32)
+    key=hashlib.sha256(secret.encode()).hexdigest()
+    sessions[key]=(actor,now,now)
+    return {'session':secret,'max_age':SESSION_MAX_AGE,'idle_timeout':SESSION_IDLE}
+
+
+def session_actor(bot,secret,*,end=False):
+    if not isinstance(secret,str) or len(secret)!=43 or any(c not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_' for c in secret):
+        raise CRMAuthError('Invalid CRM session')
+    now=time.monotonic()
+    sessions=_prune(bot,now)
+    key=hashlib.sha256(secret.encode()).hexdigest()
+    row=sessions.get(key)
+    if not row:raise CRMAuthError('CRM session expired')
+    actor,created,last=row
+    if end:del sessions[key]
+    else:sessions[key]=(actor,created,now)
+    return actor
 
 
 def visible_deal(bot, deal, actor):
@@ -115,8 +163,16 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
 
 def dispatch(bot, token, data):
     if not isinstance(data,dict): raise ValueError('Invalid request')
-    actor=authenticate(data.get('init_data'),token,bot.admins)
     op=data.get('op')
+    if op=='session_start':
+        if 'session' in data:raise CRMAuthError('Fresh Telegram authorization required')
+        return start_session(bot,token,data.get('init_data'))
+    if op=='session_end':
+        session_actor(bot,data.get('session'),end=True)
+        return {'ok':True}
+    # Legacy clients retain the original 15-minute signed-init-data flow.
+    # An invalid supplied session must never fall back to init_data.
+    actor=session_actor(bot,data['session']) if 'session' in data else authenticate(data.get('init_data'),token,bot.admins)
     if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'),data.get('deal_id'))
     if op=='client_directory':return workspace.directory(bot,actor,data.get('search',''),data.get('offset',0))
     if op=='client_detail':return workspace.detail(bot,actor,data.get('client_id'),data.get('deal_offset',0),data.get('history_offset',0))
@@ -146,6 +202,7 @@ def dispatch(bot, token, data):
         return {'version':version}
     if op=='catalog':
         return {'products':commerce.products(bot,actor),'templates':commerce.templates(bot,actor),'preferences':stable.preferences(bot,actor)}
+    if op=='kizinka_playbook':return commerce.kizinka_playbook(bot,actor)
     if op=='templates_admin':return {'items':commerce.templates(bot,actor,True)}
     if op=='template_save':return commerce.save_template(bot,actor,data)
     if op=='deal_reopen':
