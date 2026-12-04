@@ -1,5 +1,18 @@
 'use strict';
 const app=window.Telegram?.WebApp;
+// Only a non-sensitive presentation preference is persisted, never CRM data or auth.
+const densityKey='isaev-crm-density-v1',densityModes=['compact','standard','large'];
+const densityToggle=document.getElementById('display-toggle'),densityPanel=document.getElementById('display-panel');
+function setDensity(mode,persist=false){
+  if(!densityModes.includes(mode))mode='compact';
+  document.documentElement.dataset.density=mode;
+  for(const button of document.querySelectorAll('[data-density-option]'))button.setAttribute('aria-pressed',String(button.dataset.densityOption===mode));
+  if(persist)try{localStorage.setItem(densityKey,mode);}catch{}
+}
+let storedDensity=null;try{storedDensity=localStorage.getItem(densityKey);}catch{}
+setDensity(storedDensity);
+densityToggle.addEventListener('click',()=>{densityPanel.hidden=!densityPanel.hidden;densityToggle.setAttribute('aria-expanded',String(!densityPanel.hidden));});
+for(const button of document.querySelectorAll('[data-density-option]'))button.addEventListener('click',()=>setDensity(button.dataset.densityOption,true));
 const status=document.getElementById('status'), list=document.getElementById('deals');
 const direction=document.getElementById('direction'), refresh=document.getElementById('refresh'), count=document.getElementById('count');
 const search=document.getElementById('search'), summary=document.getElementById('summary');
