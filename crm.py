@@ -13,6 +13,7 @@ import first_touch
 import commerce
 import stable
 import prospects
+import workspace
 
 
 class CRMAuthError(PermissionError):
@@ -50,7 +51,7 @@ def visible_deal(bot, deal, actor):
     return row
 
 
-def registry(bot, actor, direction='all', stage='all', search='', work='all', deal_id=None):
+def registry(bot, actor, direction='all', stage='all', search='', work='all', deal_id=None, *, client_id=None, offset=0, limit=500):
     if actor not in bot.admins: raise PermissionError('Unauthorized operator')
     if direction!='all' and direction not in DEAL_DIRECTIONS: raise ValueError('Unknown direction')
     if stage!='all' and stage not in STAGES: raise ValueError('Unknown stage')
@@ -59,6 +60,8 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
     if deal_id is not None:
         if type(deal_id) is not int or deal_id<=0:raise ValueError('Invalid deal ID')
         visible_deal(bot,deal_id,actor)
+    if client_id is not None:workspace.profile(bot,actor,client_id)
+    if type(offset) is not int or offset<0 or type(limit) is not int or not 1<=limit<=500:raise ValueError('Invalid page')
     business_date=today()
     due_count=0
     overdue_count=0
@@ -79,7 +82,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
       LEFT JOIN deal_terms terms ON terms.deal_id=d.id
       LEFT JOIN followup_drafts fd ON fd.deal_id=d.id
       LEFT JOIN (SELECT deal_id,SUM(amount_rub) AS paid FROM payment_entries GROUP BY deal_id) pay ON pay.deal_id=d.id
-      WHERE (?='all' OR d.direction=?) AND (? IS NULL OR d.id=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction,deal_id,deal_id))
+      WHERE (?='all' OR d.direction=?) AND (? IS NULL OR d.id=?) AND (? IS NULL OR d.client_id=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction,deal_id,deal_id,client_id,client_id))
     for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid,draft,draft_due,blocked,topic_state,card_state in rows:
         if client not in bot.testers: continue
         if actor not in bot.supervisors and (owner!=actor or client_owner!=actor): continue
@@ -102,12 +105,12 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
         if current not in ('won','lost','deferred'):
             if price is None: unknown_price+=1
             else: potential+=price-paid
-        if len(records)>=500: continue
+        if total<=offset or len(records)>=limit: continue
         link=None
         if bot.forum and topic_state=='ready' and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
         records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid,followup_text=draft or '',followup_due=draft_due or '',followup_ready=draft_ready,contact_blocked=bool(blocked),topic_state=topic_state,card_state=card_state))
-    return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'followup_due_count':followup_due_count,'now_local':now_local,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor}
+    return {'deals':records,'limit':limit,'offset':offset,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'followup_due_count':followup_due_count,'now_local':now_local,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor}
 
 
 def dispatch(bot, token, data):
@@ -115,6 +118,9 @@ def dispatch(bot, token, data):
     actor=authenticate(data.get('init_data'),token,bot.admins)
     op=data.get('op')
     if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'),data.get('deal_id'))
+    if op=='client_directory':return workspace.directory(bot,actor,data.get('search',''),data.get('offset',0))
+    if op=='client_detail':return workspace.detail(bot,actor,data.get('client_id'),data.get('deal_offset',0),data.get('history_offset',0))
+    if op=='client_note':return workspace.note_add(bot,actor,data.get('client_id'),data.get('profile_version'),data.get('note'))
     if op=='prospects':return prospects.registry(bot,actor,data.get('search',''),data.get('offset',0))
     if op=='prospect_create':return prospects.create(bot,actor,data)
     if op=='prospect_event':return prospects.update(bot,actor,data)

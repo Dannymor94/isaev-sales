@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const http=require('node:http');
 const stages=['new','working','offered','awaiting_payment','won','lost','deferred'];
 const sample={id:1,client_id:2,direction:'tours',product:'',product_name:'TEST tour',name:'Synthetic customer',username:'test',stage:'new',version:0,owner_id:1,profile_version:0,price_rub:38000,paid_rub:5000,balance_rub:33000,next_action:'Отправить программу',due_date:'2026-12-03',is_due:true,topic_url:'https://t.me/c/1234567890/101'};
-let deal={...sample};let rejectAuth=false, rejectSave=false;let prospects=[];
+let deal={...sample};let rejectAuth=false, rejectSave=false;let prospects=[];let clientNotes=[];
 const server=http.createServer((req,res)=>{
  if(req.url.split('?')[0]==='/crm'){res.setHeader('content-type','text/html');return res.end(fs.readFileSync('crm.html'));}
  if(req.url.split('?')[0]==='/crm.js'){res.setHeader('content-type','application/javascript');return res.end(fs.readFileSync('crm.js'));}
@@ -21,6 +21,9 @@ const server=http.createServer((req,res)=>{
    else if(q.op==='incidents')out={total:1,items:[{id:99,client:deal.name,direction:'in',created_at:'2026-12-03 00:00:00',methods:'copyMessage'}]};
    else if(q.op==='diagnostics')out={unknown_updates:1,unknown_topics:0,unknown_cards:0,waiting:1,staff_reminder_unknown:0,topic_recoveries:0,card_recoveries:0,reminders_enabled:false};
    else if(q.op==='catalog')out={products:[],templates:[{name:'Приветствие',text:'Тестовый ответ'}],preferences:{signature:'Ассистент',reminders:false,reminder_service:false}};
+   else if(q.op==='client_directory')out={items:[{...deal,deal_count:1}],total:1,offset:0,limit:40};
+   else if(q.op==='client_detail'){assert.equal(q.client_id,2);out={...deal,source:'TEST',deal_total:1,deals:[deal],deal_offset:0,deal_limit:40,paid_total_rub:5000,history:{items:clientNotes,offset:0,limit:30,has_more:false}};}
+   else if(q.op==='client_note'){assert.equal(q.client_id,2);clientNotes.unshift({kind:'note',id:1,detail:q.note,created_at:'2026-12-04 10:00:00',actor_id:1});deal.profile_version++;out={version:deal.profile_version};}
    else if(q.op==='prospects')out={items:prospects,total:prospects.length,offset:0,limit:40};
    else if(q.op==='prospect_create'){prospects=[{target_id:q.target_id,name:q.name,source:q.source,direction:q.direction,permission:'unknown',version:0,history:[],profile_exists:false,invitation_state:null}];out={target_id:q.target_id};}
    else if(q.op==='invitations')out={invitations:[],counts:{joined:0,prepared:0,sent_recorded:0,declined:0},intro:'Тестовое приглашение'};
@@ -41,7 +44,7 @@ async function fit(page,width){assert.ok(await page.evaluate(()=>document.docume
  const browser=await chromium.launch({headless:true});
  try{
   for(const width of [360,390,768,1440]){
-   deal={...sample,owner_id:null};prospects=[];rejectAuth=false;const page=await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'dark':'light'});
+   deal={...sample,owner_id:null};prospects=[];clientNotes=[];rejectAuth=false;const page=await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'dark':'light'});
    const errors=[];page.on('pageerror',e=>errors.push(String(e)));
    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'application/javascript',body:"window.Telegram={WebApp:{initData:'synthetic',ready(){},expand(){},openTelegramLink(url){window.__opened=url;}}};"}));
    await page.goto('http://127.0.0.1:'+server.address().port+'/crm');await ready(page);
@@ -61,7 +64,7 @@ async function fit(page,width){assert.ok(await page.evaluate(()=>document.docume
    assert.equal(deal.stage,'working');
    await tab(page,'dialogs');await page.locator('#dialogs .mini-row').click();
    assert.equal(await page.evaluate(()=>window.__opened),sample.topic_url);await fit(page,width);
-   await tab(page,'contacts');assert.equal(await page.locator('#first-touch').isVisible(),true);await page.getByText('Добавить контакт',{exact:true}).click();await page.locator('#prospects').getByLabel('Имя',{exact:true}).fill('Synthetic prospect');await page.locator('#prospects').getByLabel('Telegram ID тестера',{exact:true}).fill('3');await page.locator('#prospects').getByLabel('Источник / прошлый тур',{exact:true}).fill('TEST');await page.getByRole('button',{name:'Сохранить контакт',exact:true}).click();await ready(page);assert.equal(prospects.length,1);assert.match(await page.locator('#prospects').textContent(),/Synthetic prospect/);await fit(page,width);
+   await tab(page,'contacts');assert.equal(await page.locator('#first-touch').isVisible(),true);await page.getByText('Добавить контакт',{exact:true}).click();await page.locator('#prospects').getByLabel('Имя',{exact:true}).fill('Synthetic prospect');await page.locator('#prospects').getByLabel('Telegram ID тестера',{exact:true}).fill('3');await page.locator('#prospects').getByLabel('Источник / прошлый тур',{exact:true}).fill('TEST');await page.getByRole('button',{name:'Сохранить контакт',exact:true}).click();await ready(page);assert.equal(prospects.length,1);assert.match(await page.locator('#prospects').textContent(),/Synthetic prospect/);await page.locator('#contact-list .mini-row').click();await ready(page);assert.equal(await page.locator('#client-profile').isVisible(),true);await page.getByLabel('Заметка о клиенте').fill('Synthetic note');await page.getByRole('button',{name:'Добавить заметку',exact:true}).click();await ready(page);assert.match(await page.locator('#client-profile').textContent(),/Synthetic note/);await fit(page,width);
    await tab(page,'more');assert.equal(await page.getByLabel('Текст ответа').isVisible(),true);await fit(page,width);
    await page.goto('http://127.0.0.1:'+server.address().port+'/crm?deal=1');await ready(page);assert.equal(await page.locator('#deals .detail-box').evaluate(x=>x.open),true);assert.equal(await page.getByLabel('Черновик быстрого ответа').count(),1);await page.getByText('Запланировать сообщение',{exact:true}).click();await page.getByLabel('Черновик касания').fill('Test draft');rejectSave=true;await page.getByRole('button',{name:'Сохранить черновик'}).click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Обновите данные'));assert.equal(await page.getByLabel('Черновик касания').inputValue(),'Test draft');assert.equal(await page.getByRole('button',{name:'Сохранить черновик'}).isDisabled(),true);assert.equal(await page.locator('#draft-recovery textarea').inputValue(),'Test draft');rejectSave=false;await page.locator('#refresh').click();await ready(page);assert.equal(await page.locator('#draft-recovery textarea').inputValue(),'Test draft');await page.getByText('Запланировать сообщение',{exact:true}).click();await page.getByLabel('Черновик касания').fill('Test draft');await page.getByRole('button',{name:'Сохранить черновик'}).click();await ready(page);assert.equal(deal.followup_text,'Test draft');
    rejectAuth=true;await page.locator('#refresh').click();await page.locator('#reauth').waitFor({state:'visible'});assert.equal(await page.locator('nav').isVisible(),false);assert.equal(await page.locator('#deals .deal').count(),0);assert.equal(await page.locator('#draft-recovery textarea').count(),0);rejectAuth=false;

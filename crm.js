@@ -24,6 +24,8 @@ const money=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',ma
 const firstTouch=document.getElementById('first-touch');
 const prospectPage=document.getElementById('prospects');
 let prospectSearch='',prospectOffset=0;
+const clientProfile=document.getElementById('client-profile');
+let selectedClient=null,clientSearch='',clientOffset=0,clientDealOffset=0,clientHistoryOffset=0;
 function el(tag,text,cls){const node=document.createElement(tag); if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
 async function call(op,extra={}){
   const res=await fetch('/crm/api',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({op,init_data:app.initData,...extra})});
@@ -46,6 +48,7 @@ function show(next,filters={}){
     stage=filters.stage||'all';work=filters.work||'all';direction.value=filters.direction||'all';search.value=filters.search||'';expanded=filters.id??null;exactDeal=filters.exact??null;
   }
   if(next==='dialogs')queueOnly=Boolean(filters.queue);
+  if(next==='contacts'){selectedClient=filters.client??null;clientDealOffset=0;clientHistoryOffset=0;}
   openTab(next);run(load);
 }
 function openDeal(d){
@@ -221,7 +224,7 @@ function renderClients(data,dialogs,queue){
   const seen=new Set();page.append(el('p',dialogs?'Один клиент — одна тема Telegram.':'Клиенты с зарегистрированными сделками.','sub'));
   if(dialogs&&!data.deals.some(d=>d.topic_url))page.append(el('p','Клиентские темы ещё не подключены. Переписка пока в общей группе.','panel'));
   for(const d of data.deals){if(seen.has(d.client_id))continue;seen.add(d.client_id);const n=data.deals.filter(x=>x.client_id===d.client_id).length;
-    miniRow(page,d,(d.username?'@'+d.username+' · ':'')+'Сделок: '+n+(dialogs&&!d.topic_url?' · тема не создана':''),()=>{if(dialogs&&d.topic_url&&/^https:\/\/t\.me\/c\/[0-9]+\/[0-9]+$/.test(d.topic_url))app.openTelegramLink(d.topic_url);else openDeal(d);});
+    miniRow(page,d,(d.username?'@'+d.username+' · ':'')+'Сделок: '+n+(dialogs&&!d.topic_url?' · тема не создана':''),()=>{if(dialogs&&d.topic_url&&/^https:\/\/t\.me\/c\/[0-9]+\/[0-9]+$/.test(d.topic_url))app.openTelegramLink(d.topic_url);else openClient(d.client_id);});
   }
   if(!seen.size)page.append(el('p','Нет клиентов со сделками.','empty'));
   if(data.total>data.deals.length)page.append(el('p','Показаны клиенты из первых '+data.deals.length+' сделок.','sub'));
@@ -335,6 +338,52 @@ function renderCatalog(data){
   }
   catalog.append(panel);
 }
+function openClient(uid){show('contacts',{client:uid});}
+function renderDirectory(data){
+  const page=document.getElementById('contact-list');page.replaceChildren();
+  const panel=el('details',undefined,'panel');panel.open=true;panel.append(el('summary','Клиенты бота · '+data.total));
+  const search=field(panel,'Поиск клиента','search',clientSearch);
+  actionButton(panel,'Найти клиента',()=>{clientSearch=search.value;clientOffset=0;run(load);});
+  for(const d of data.items)miniRow(panel,d,(d.username?'@'+d.username+' · ':'')+'Сделок: '+d.deal_count+(d.contact_blocked?' · Не связываться':''),()=>openClient(d.client_id));
+  if(!data.items.length)panel.append(el('p','Клиенты не найдены.','empty'));
+  if(data.offset>0)actionButton(panel,'Предыдущие клиенты',()=>{clientOffset=Math.max(0,data.offset-data.limit);run(load);});
+  if(data.offset+data.items.length<data.total)actionButton(panel,'Следующие клиенты',()=>{clientOffset=data.offset+data.limit;run(load);});
+  page.append(panel);
+}
+function renderClientProfile(d){
+  clientProfile.replaceChildren();clientProfile.hidden=false;
+  actionButton(clientProfile,'Назад к контактам',()=>show('contacts'));
+  const panel=el('article',undefined,'panel');panel.append(el('h2',d.name),el('p',(d.username?'@'+d.username+' · ':'')+'#'+d.client_id,'sub'));
+  panel.append(el('p','Источник: '+(d.source||'Не указан'),'sub'),el('p','Ответственный: '+(d.owner_id?'#'+d.owner_id:'не назначен'),'sub'));
+  if(d.contact_blocked)panel.append(el('p','Не связываться · отказ клиента','due'));
+  if(d.waiting_since)panel.append(el('p','Ждёт ответа с '+d.waiting_since+' UTC','due'));
+  if(d.topic_url&&/^https:\/\/t\.me\/c\/[0-9]+\/[0-9]+$/.test(d.topic_url))actionButton(panel,'Открыть переписку',()=>{if(!stale)app.openTelegramLink(d.topic_url);});
+  if(d.prospect)panel.append(el('p','Первое касание: '+d.prospect.source+' · '+({unknown:'согласие не подтверждено',granted:'согласие есть',declined:'отказ'}[d.prospect.permission]),'sub'));
+  clientProfile.append(panel);
+  const deals=el('section',undefined,'panel');deals.append(el('h2','Сделки · '+d.deal_total),el('p','Всего учтено оплат: '+money(d.paid_total_rub),'sub'));
+  for(const item of d.deals){
+    const row=el('article',undefined,'task');row.append(el('p',(item.product_name||labels[item.direction])+' · '+labels[item.stage]),el('p',item.price_rub===null?'Стоимость не указана':'Стоимость '+money(item.price_rub)+' · внесено '+money(item.paid_rub),'sub'));
+    if(item.next_action)row.append(el('p',item.next_action+' · '+item.due_date,'sub'));
+    actionButton(row,'Открыть сделку #'+item.id,()=>openDeal(item));deals.append(row);
+  }
+  if(d.deal_offset>0)actionButton(deals,'Предыдущие сделки',()=>{clientDealOffset=Math.max(0,d.deal_offset-d.deal_limit);run(load);});
+  if(d.deal_offset+d.deals.length<d.deal_total)actionButton(deals,'Следующие сделки',()=>{clientDealOffset=d.deal_offset+d.deal_limit;run(load);});
+  clientProfile.append(deals);
+  const notes=el('section',undefined,'panel');notes.append(el('h2','Заметки и история'));
+  const note=el('textarea');note.maxLength=1000;note.setAttribute('aria-label','Заметка о клиенте');note.placeholder='Важная информация для сопровождения';
+  note.dataset.recovery='Заметка клиента #'+d.client_id;note.dataset.deal='client-'+d.client_id;note.dataset.original='';
+  notes.append(note);actionButton(notes,'Добавить заметку',()=>{if(!note.value.trim()){status.textContent='Введите заметку.';return;}run(async()=>{await call('client_note',{client_id:d.client_id,profile_version:d.profile_version,note:note.value});clientHistoryOffset=0;await load();});});
+  const names={note:'Заметка',stage:'Стадия',task:'Задача',terms:'Условия',payment:'Оплата / возврат',classification:'Направление',followup:'Черновик',owner:'Ответственный',restriction:'Ограничение контакта',prospect:'Первое касание',invitation:'Приглашение',message:'Событие переписки',reply_review:'Проверка обращения'};
+  for(const e of d.history.items){
+    const row=el('article',undefined,'task');row.append(el('p',(names[e.kind]||e.kind)+(e.deal_id?' · сделка #'+e.deal_id:'')),el('p',e.created_at+' UTC'+(e.actor_id?' · #'+e.actor_id:''),'sub'));
+    const value=e.kind==='stage'?(labels[e.detail]||e.detail):e.kind==='classification'?(labels[e.detail]||e.detail):e.detail;
+    row.append(el('p',[value,e.extra].filter(x=>x!==null&&x!==undefined&&x!=='').join(' · '),'sub'));notes.append(row);
+  }
+  if(!d.history.items.length)notes.append(el('p','История пока пуста.','empty'));
+  if(d.history.offset>0)actionButton(notes,'Предыдущие события',()=>{clientHistoryOffset=Math.max(0,d.history.offset-d.history.limit);run(load);});
+  if(d.history.has_more)actionButton(notes,'Следующие события',()=>{clientHistoryOffset=d.history.offset+d.history.limit;run(load);});
+  notes.append(el('p','Полные сообщения остаются в Telegram. Здесь отображается журнал операций.','sub'));clientProfile.append(notes);
+}
 function renderProspects(data){
   prospectPage.replaceChildren();prospectPage.hidden=false;
   const panel=el('details',undefined,'panel');panel.open=true;panel.append(el('summary','Потенциальные клиенты · '+data.total));
@@ -353,7 +402,7 @@ function renderProspects(data){
     const row=el('details',undefined,'task');row.append(el('summary',d.name+' · '+({unknown:'Согласие не подтверждено',granted:'Согласие есть',declined:'Не связываться'}[d.permission])));
     row.append(el('p','#'+d.target_id+' · '+d.source+' · '+labels[d.direction],'sub'));
     if(d.invitation_state)row.append(el('p','Приглашение: '+({prepared:'подготовлено',sent:'отправлено вручную',joined:'перешёл в бот',declined:'отказ'}[d.invitation_state]),'sub'));
-    if(d.profile_exists)row.append(el('p','Профиль в боте существует','sub'));
+    if(d.profile_exists)actionButton(row,'Карточка клиента',()=>openClient(d.target_id));
     const kind=el('select');kind.setAttribute('aria-label','Результат контакта '+d.target_id);
     const allowed=d.permission==='declined'?['note']:d.permission==='granted'?['contacted','no_reply','interested','question','declined','note']:['permission_granted','declined','note'];
     for(const k of allowed){const o=el('option',eventLabels[k]);o.value=k;kind.append(o);}
@@ -429,7 +478,7 @@ function renderRecovery(){
   const b=actionButton(recovery,'Удалить временные черновики',()=>{recovered=[];renderRecovery();});b.dataset.safe='true';
 }
 function clearPrivate(){
-  for(const id of ['home','dialogs','contact-list','deals','summary','prospects','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();
+  for(const id of ['home','dialogs','contact-list','deals','summary','prospects','client-profile','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();
   count.textContent='';catalogData={products:[],templates:[],preferences:{}};recovered=[];renderRecovery();
 }
 function lockControls(){
@@ -452,7 +501,18 @@ async function load(){
   const data=await call('list');
   if(requested==='home'){const due=await call('list',{work:'due'}),queue=await call('reply_queue');renderHome(data,due,queue,data.supervisor?await call('incidents'):null);}
   else if(requested==='dialogs')renderClients(data,true,await call('reply_queue'));
-  else if(requested==='contacts'){const pre=data.supervisor?await call('prospects',{search:prospectSearch,offset:prospectOffset}):null;renderClients(data,false);prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();}
+  else if(requested==='contacts'){
+    const directory=document.getElementById('contact-list');
+    if(selectedClient!==null){
+      const detail=await call('client_detail',{client_id:selectedClient,deal_offset:clientDealOffset,history_offset:clientHistoryOffset});
+      directory.hidden=true;prospectPage.hidden=true;firstTouch.hidden=true;renderClientProfile(detail);
+    }else{
+      const clients=await call('client_directory',{search:clientSearch,offset:clientOffset});
+      const pre=data.supervisor?await call('prospects',{search:prospectSearch,offset:prospectOffset}):null;
+      clientProfile.hidden=true;clientProfile.replaceChildren();directory.hidden=false;renderDirectory(clients);
+      prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();
+    }
+  }
   else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(diag)renderDiagnostics(catalog,diag);}
 }
 async function run(action,{refreshOnly=false}={}){

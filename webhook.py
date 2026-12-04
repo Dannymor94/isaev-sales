@@ -143,7 +143,7 @@ def main():
     if bot.forum and not api('getChat',chat_id=chat).get('is_forum'):
         raise SystemExit('FORUM_MODE requires a forum supergroup')
     crm_token=os.environ['BOT_TOKEN'] if os.getenv('CRM_ENABLED')=='1' else None
-    bot.crm_url=base.rstrip('/')+'/crm?v=07a' if crm_token else None
+    bot.crm_url=base.rstrip('/')+'/crm?v=07b' if crm_token else None
     bot.reminders_enabled=bool(crm_token and os.getenv('STAFF_REMINDERS_ENABLED')=='1')
     with PilotServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret, crm_token)) as server:
         server.reminder_bot=bot
