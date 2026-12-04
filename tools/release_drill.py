@@ -94,4 +94,72 @@ def main():
         rollback=path/'rollback.sqlite3';snapshot(pre,rollback)
         subprocess.run([sys.executable,'-c',"import sqlite3,sys; from bot import Bot; db=sqlite3.connect(sys.argv[1]); Bot(lambda *a,**k: (_ for _ in ()).throw(AssertionError('network')),db,-1001234567890,{1},{2,3,4},forum=True,supervisors={1}); assert db.execute('SELECT SUM(amount_rub) FROM payment_entries').fetchone()[0]==5000; assert db.execute('PRAGMA integrity_check').fetchone()==('ok',); db.close()",str(rollback)],cwd=old,check=True)
         print('RELEASE DRILL PASS: exact V0.4 -> Stable -> restart -> restored Stable; pre-release V0.4 rollback')
-if __name__=='__main__':main()
+V06='036bc70af056f63a08181422458f371a951add43'
+V06_MODULES=MODULES+('stable.py',)
+V06_TABLES=TABLES+('topic_cards','topic_card_pins','ownership_events','reply_queue','reply_reviews',
+    'update_context','incident_reviews','followup_drafts','followup_events','operator_preferences','staff_reminders',
+    'catalog_products','catalog_events','deal_classification_events','core_meta')
+V06_SEED=SEED.replace("db.close()", """
+from stable import save_followup, save_preferences
+deal,version=db.execute("SELECT id,version FROM deals WHERE client_id=3").fetchone()
+save_followup(b,1,deal,version,'Existing V06 draft','2027-01-02T10:00')
+save_preferences(b,1,'Synthetic manager',False)
+assert db.execute('SELECT count(*) FROM reply_queue').fetchone()[0]==2
+db.close()
+""")
+
+
+def v06_records(db):
+    return {t:db.execute(f'SELECT * FROM {t} ORDER BY rowid').fetchall() for t in V06_TABLES}
+
+
+def drill_v06():
+    from workspace import note_add,detail
+    from prospects import create
+    from commerce import save_template,templates
+    from stable import outbound_unresolved
+    with tempfile.TemporaryDirectory() as d:
+        path=pathlib.Path(d)
+        old=path/'old';old.mkdir()
+        for module in V06_MODULES:
+            (old/module).write_bytes(subprocess.check_output(['git','show',V06+':'+module],cwd=ROOT))
+        src=path/'v06.sqlite3'
+        subprocess.run([sys.executable,'-c',V06_SEED,str(src)],cwd=old,check=True)
+        with sqlite3.connect(src) as db:
+            before=v06_records(db);checks(db)
+        pre=path/'pre.sqlite3';snapshot(src,pre)
+        digest=hashlib.sha256(pre.read_bytes()).hexdigest()
+        upgraded=path/'v07.sqlite3';snapshot(pre,upgraded)
+        db=sqlite3.connect(upgraded)
+        bot=Bot(blocked_api,db,-1001234567890,{1},{2,3,4,5},forum=True,supervisors={1})
+        # New template seed adds one marker to core_meta; all previous rows survive.
+        after=v06_records(db)
+        assert all(after[t]==before[t] for t in V06_TABLES if t!='core_meta')
+        assert set(before['core_meta']).issubset(after['core_meta'])
+        assert outbound_unresolved(bot,2), 'Legacy unknown send not quarantined'
+        assert detail(bot,1,3)['paid_total_rub']==5000
+        assert db.execute('SELECT text FROM followup_drafts').fetchone()[0]=='Existing V06 draft'
+        note_add(bot,1,3,detail(bot,1,3)['profile_version'],'New V07 note')
+        create(bot,1,dict(target_id=5,name='Synthetic',source='Test retreat',direction='tours'))
+        save_template(bot,1,dict(name='Synthetic template',text='Draft only',active=True))
+        checks(db);db.close()
+        post=path/'post.sqlite3';snapshot(upgraded,post)
+        restored=path/'restored.sqlite3';snapshot(post,restored)
+        with sqlite3.connect(restored) as db:
+            bot=Bot(blocked_api,db,-1001234567890,{1},{2,3,4,5},forum=True,supervisors={1})
+            assert detail(bot,1,3)['paid_total_rub']==5000
+            assert db.execute('SELECT text FROM followup_drafts').fetchone()[0]=='Existing V06 draft'
+            assert db.execute('SELECT note FROM client_notes').fetchone()[0]=='New V07 note'
+            assert db.execute('SELECT permission FROM prospects WHERE target_id=5').fetchone()[0]=='unknown'
+            assert any(t['name']=='Synthetic template' for t in templates(bot,1))
+            assert outbound_unresolved(bot,2)
+            checks(db)
+        assert hashlib.sha256(pre.read_bytes()).hexdigest()==digest
+        rollback=path/'rollback.sqlite3';snapshot(pre,rollback)
+        subprocess.run([sys.executable,'-c',"import sqlite3,sys; from bot import Bot; db=sqlite3.connect(sys.argv[1]); Bot(lambda *a,**k: (_ for _ in ()).throw(AssertionError('network')),db,-1001234567890,{1},{2,3,4},forum=True,supervisors={1}); assert db.execute('SELECT SUM(amount_rub) FROM payment_entries').fetchone()[0]==5000; assert db.execute('SELECT text FROM followup_drafts').fetchone()[0]=='Existing V06 draft'; assert db.execute('PRAGMA integrity_check').fetchone()==('ok',); db.close()",str(rollback)],cwd=old,check=True)
+        print('RELEASE DRILL PASS: exact V0.6 -> V0.7 -> restart/restore; V0.6 pre-upgrade rollback')
+
+
+if __name__=='__main__':
+    main()
+    drill_v06()

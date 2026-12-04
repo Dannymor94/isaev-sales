@@ -7,6 +7,10 @@ import logging
 
 def migrate_stable(db):
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS contact_restrictions(client_id INTEGER PRIMARY KEY, blocked INTEGER NOT NULL CHECK(blocked IN (0,1)), actor_id INTEGER NOT NULL, changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS contact_restriction_events(id INTEGER PRIMARY KEY,client_id INTEGER NOT NULL,blocked INTEGER NOT NULL,actor_id INTEGER NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS card_recovery_events(id INTEGER PRIMARY KEY,client_id INTEGER NOT NULL,chat_id INTEGER NOT NULL,thread_id INTEGER NOT NULL,message_id INTEGER NOT NULL,actor_id INTEGER NOT NULL,evidence_update INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS topic_recovery_events(id INTEGER PRIMARY KEY,client_id INTEGER NOT NULL,chat_id INTEGER NOT NULL,thread_id INTEGER NOT NULL,actor_id INTEGER NOT NULL,evidence_update INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS followup_drafts(
       deal_id INTEGER PRIMARY KEY REFERENCES deals(id), text TEXT NOT NULL, due_at TEXT NOT NULL,
       actor_id INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -38,7 +42,67 @@ def migrate_stable(db):
       actor_id INTEGER NOT NULL, note TEXT NOT NULL,
       reviewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     """)
-    with db: db.execute("UPDATE staff_reminders SET state='unknown' WHERE state='sending'")
+    with db:
+        db.execute("UPDATE staff_reminders SET state='unknown' WHERE state='sending'")
+        for (uid,) in db.execute("SELECT target_id FROM invitations WHERE state='declined' AND NOT EXISTS(SELECT 1 FROM contact_restrictions WHERE client_id=target_id)").fetchall():
+            set_contact(db,uid,0,True,'legacy_invitation_declined')
+        # Clean tasks created under earlier candidates while contact was blocked.
+        for uid,actor in db.execute('SELECT client_id,actor_id FROM contact_restrictions WHERE blocked=1').fetchall():
+            cancel_contact_tasks(db,uid,actor)
+
+
+def contact_blocked(db,client):
+    row=db.execute('SELECT blocked FROM contact_restrictions WHERE client_id=?',(client,)).fetchone()
+    return bool(row and row[0])
+
+
+def set_contact(db,client,actor,blocked,reason):
+    if type(blocked) is not bool or (not blocked and actor!=client):
+        raise PermissionError('Only client can resume contact')
+    if contact_blocked(db,client)==blocked:return
+    db.execute("""INSERT INTO contact_restrictions(client_id,blocked,actor_id) VALUES (?,?,?)
+      ON CONFLICT(client_id) DO UPDATE SET blocked=excluded.blocked,actor_id=excluded.actor_id,changed_at=CURRENT_TIMESTAMP""",(client,int(blocked),actor))
+    db.execute('INSERT INTO contact_restriction_events(client_id,blocked,actor_id,reason) VALUES (?,?,?,?)',(client,int(blocked),actor,reason))
+    if blocked:
+        # Keep the pre-bot record terminal for outreach even after /resume.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prospects'").fetchone():
+            cur=db.execute("UPDATE prospects SET permission='declined',version=version+1 WHERE target_id=? AND permission!='declined'",(client,))
+            if cur.rowcount:
+                db.execute("INSERT INTO prospect_events(target_id,actor_id,kind,note) VALUES (?,?,'declined',?)",(client,actor,reason))
+        # A refusal terminates old contact work, even after a later explicit resume.
+        waiting=db.execute('SELECT update_id FROM reply_queue WHERE client_id=?',(client,)).fetchone()
+        if waiting:
+            db.execute("INSERT OR IGNORE INTO reply_reviews(update_id,client_id,actor_id,note) VALUES (?,?,?,'Контакт прекращён по просьбе клиента')",(waiting[0],client,actor))
+            db.execute('DELETE FROM reply_queue WHERE client_id=?',(client,))
+        for iid, in db.execute("SELECT id FROM invitations WHERE target_id=? AND state IN ('prepared','sent')",(client,)).fetchall():
+            db.execute("UPDATE invitations SET state='declined',version=version+1 WHERE id=?",(iid,))
+            db.execute("INSERT INTO invitation_events(invitation_id,state,actor_id) VALUES (?,'declined',?)",(iid,actor))
+        for deal,due in db.execute('SELECT f.deal_id,f.due_at FROM followup_drafts f JOIN deals d ON d.id=f.deal_id WHERE d.client_id=?',(client,)).fetchall():
+            db.execute("INSERT INTO followup_events(deal_id,actor_id,kind,due_at) VALUES (?,?,'cancelled',?)",(deal,actor,due))
+            db.execute('DELETE FROM followup_drafts WHERE deal_id=?',(deal,))
+            db.execute('UPDATE deals SET version=version+1 WHERE id=?',(deal,))
+        cancel_contact_tasks(db,client,actor)
+    db.execute('UPDATE profiles SET version=version+1 WHERE client_id=?',(client,))
+
+
+def cancel_contact_tasks(db,client,actor):
+    # All current next actions are untyped contact work; require a new explicit
+    # action after resume. Financial records and agreed terms are untouched.
+    for (deal,) in db.execute('SELECT a.deal_id FROM deal_next_actions a JOIN deals d ON d.id=a.deal_id WHERE d.client_id=?',(client,)).fetchall():
+        db.execute('DELETE FROM deal_next_actions WHERE deal_id=?',(deal,))
+        db.execute("INSERT INTO next_action_events(deal_id,action,due_date,actor_id) VALUES (?,'','',?)",(deal,actor))
+        db.execute('UPDATE deals SET version=version+1 WHERE id=?',(deal,))
+
+
+def stop_contact(bot,actor,client,profile_version):
+    if actor not in bot.admins or type(client) is not int or client not in bot.testers or type(profile_version) is not int:
+        raise PermissionError('Contact not accessible')
+    with bot.db:
+        row=bot.db.execute('SELECT owner_id,version FROM profiles WHERE client_id=?',(client,)).fetchone()
+        if not row or (actor not in bot.supervisors and row[0]!=actor):raise PermissionError('Contact not accessible')
+        if row[1]!=profile_version:raise ValueError('Stale profile')
+        set_contact(bot.db,client,actor,True,'operator_recorded_refusal')
+    return {'ok':True}
 
 
 def remember_context(db, update, client, chat, mid, direction):
@@ -62,9 +126,10 @@ def answered(db, client, chat, thread, ref):
 
 
 def outbound_unresolved(bot,client):
-    return bool(bot.db.execute("""SELECT 1 FROM update_context c JOIN outbox o ON o.update_id=c.update_id
-      LEFT JOIN incident_reviews r ON r.update_id=c.update_id
-      WHERE c.client_id=? AND c.direction='out' AND o.target=? AND o.method IN ('sendMessage','copyMessage')
+    return bool(bot.db.execute("""SELECT 1 FROM outbox o LEFT JOIN update_context c ON c.update_id=o.update_id
+      LEFT JOIN incident_reviews r ON r.update_id=o.update_id
+      WHERE (c.update_id IS NULL OR (c.client_id=? AND c.direction='out'))
+      AND o.target=? AND o.method IN ('sendMessage','copyMessage')
       AND o.state IN ('sending','unknown') AND r.update_id IS NULL LIMIT 1""",(client,client)).fetchone())
 
 
@@ -75,7 +140,7 @@ def queue(bot, actor):
     total=0
     for uid,name,owner,chat,thread,mid,waiting,last,update in bot.db.execute("""SELECT q.client_id,p.display_name,p.owner_id,q.chat_id,q.thread_id,q.message_id,q.waiting_since,q.last_received,q.update_id
        FROM reply_queue q JOIN profiles p ON p.client_id=q.client_id ORDER BY q.waiting_since,q.client_id"""):
-        if uid not in bot.testers or (not supervisor and owner!=actor):continue
+        if uid not in bot.testers or contact_blocked(bot.db,uid) or (not supervisor and owner!=actor):continue
         total+=1
         if len(records)>=500:continue
         url=None
@@ -164,6 +229,8 @@ def save_followup(bot,actor,deal,version,text,due):
     from sales import active_deal
     with bot.db:
         active_deal(bot.db,deal,version)
+        client=bot.db.execute('SELECT client_id FROM deals WHERE id=?',(deal,)).fetchone()[0]
+        if contact_blocked(bot.db,client):raise PermissionError('Contact refused')
         current=bot.db.execute('SELECT text,due_at FROM followup_drafts WHERE deal_id=?',(deal,)).fetchone()
         if current==(text.strip(),due):return version
         if bot.db.execute('UPDATE deals SET version=version+1 WHERE id=? AND version=?',(deal,version)).rowcount!=1:
@@ -180,6 +247,7 @@ def finish_followup(bot,actor,deal,version,kind):
         row=bot.db.execute('SELECT version,stage FROM deals WHERE id=?',(deal,)).fetchone()
         if not row or row[0]!=version or (kind=='sent_recorded' and row[1] in ('won','lost')):
             raise ValueError('Stale or closed deal')
+        if kind=='sent_recorded' and contact_blocked(bot.db,bot.db.execute('SELECT client_id FROM deals WHERE id=?',(deal,)).fetchone()[0]):raise PermissionError('Contact refused')
         draft=bot.db.execute('SELECT due_at FROM followup_drafts WHERE deal_id=?',(deal,)).fetchone()
         if not draft:raise ValueError('Draft unavailable')
         if bot.db.execute('UPDATE deals SET version=version+1 WHERE id=? AND version=?',(deal,version)).rowcount!=1:raise ValueError('Stale deal')
@@ -218,3 +286,24 @@ def staff_reminder_tick(bot, now=None):
             with bot.db:bot.db.execute("UPDATE staff_reminders SET state='confirmed' WHERE actor_id=? AND business_date=?",(actor,day))
         return True
     return False
+
+
+def diagnostics(bot,actor):
+    if actor not in bot.admins or actor not in bot.supervisors:
+        raise PermissionError('Supervisor required')
+    db=bot.db
+    unknown_topics=unknown_cards=0
+    for uid,state,card in db.execute('SELECT client_id,state,card_state FROM client_topics WHERE chat_id=?',(bot.admin_chat,)):
+        if uid not in bot.testers:continue
+        unknown_topics+=int(state=='unknown')
+        unknown_cards+=int(state=='ready' and card=='unknown')
+    return {
+        'unknown_updates':incidents(bot,actor)['total'],
+        'unknown_topics':unknown_topics,'unknown_cards':unknown_cards,
+        'waiting':queue(bot,actor)['total'],
+        'staff_reminder_unknown':sum(1 for (uid,) in db.execute("SELECT actor_id FROM staff_reminders WHERE state='unknown'") if uid in bot.admins),
+        'reminders_enabled':bool(getattr(bot,'reminders_enabled',False)),
+        'topic_recoveries':db.execute('SELECT COUNT(*) FROM topic_recovery_events').fetchone()[0],
+        'card_recoveries':db.execute('SELECT COUNT(*) FROM card_recovery_events').fetchone()[0],
+        'database_readable':True,
+    }

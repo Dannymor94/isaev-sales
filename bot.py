@@ -3,7 +3,11 @@ from pathlib import Path
 from core import DIRECTIONS, migrate, open_deal, remember_route, lookup_route, Delivery, recover_interrupted
 from topics import migrate_topics, save_profile, supervisor_ids, claim, sync_deal_owner, topic_client, ensure_topic, refresh_card
 from first_touch import migrate_invites, redeem, PREFIX
-from stable import migrate_stable, remember_context, expect_reply, link_reply, answered, outbound_unresolved
+from prospects import migrate_prospects
+from workspace import migrate_workspace
+from commerce import migrate_templates
+from sales import migrate_corrections
+from stable import migrate_stable, remember_context, expect_reply, link_reply, answered, outbound_unresolved, contact_blocked, set_contact
 
 MENU = {'Туры и ретриты':'Расскажите, какое путешествие вас интересует. Ассистент поможет узнать программу и условия.', 'Консультации':'Напишите, что хотели бы узнать о консультациях. Ассистент подскажет формат и доступное время.', 'Книги':'Напишите, какая книга или формат вас интересует. Ассистент поможет с заказом.', 'Йога и медитация':'Напишите, какая практика вас интересует. Ассистент подскажет расписание и условия.', 'Написать ассистенту':'Напишите ваш вопрос в этом чате. Ассистент ответит здесь.'}
 KEYBOARD = {'keyboard': [[{'text':x} for x in list(MENU)[i:i+2]] for i in range(0,len(MENU),2)],'resize_keyboard':True}
@@ -41,6 +45,10 @@ class Bot:
         migrate_topics(db)
         migrate_invites(db)
         migrate_stable(db)
+        migrate_prospects(db)
+        migrate_workspace(db)
+        migrate_templates(db)
+        migrate_corrections(db)
         recover_interrupted(db)
         self.forum=forum
         self.supervisors=supervisor_ids(admins,supervisors)
@@ -101,6 +109,8 @@ class Bot:
                 owner=self.db.execute('SELECT owner_id FROM profiles WHERE client_id=?',(target,)).fetchone()
                 if not owner or (owner[0] not in (None,uid) and uid not in self.supervisors):
                     self.send(cid,'Диалог закреплён за другим сотрудником.',**reply_args);return
+                if contact_blocked(self.db,target):
+                    self.send(cid,'Клиент отказался от контакта. Отправка запрещена.',**reply_args);return
                 if outbound_unresolved(self,target):
                     self.send(cid,'Предыдущая отправка требует проверки руководителем. Не повторяйте сообщение.',**reply_args);return
                 if owner[0] is None:
@@ -121,6 +131,8 @@ class Bot:
             if owner is None: return
             if owner[0] not in (None,uid) and uid not in self.supervisors:
                 self.send(cid,'Диалог закреплён за другим сотрудником.',**reply_args); return
+            if contact_blocked(self.db,client):
+                self.send(cid,'Клиент отказался от контакта. Отправка запрещена.',**reply_args);return
             if outbound_unresolved(self,client):
                 self.send(cid,'Предыдущая отправка требует проверки руководителем. Не повторяйте сообщение.',**reply_args);return
             if owner[0] is None:
@@ -160,6 +172,16 @@ class Bot:
         if uid not in self.testers: self.send(cid,'Бот пока работает в закрытом тестовом режиме.'); return
         self.db.execute('INSERT OR IGNORE INTO clients(id) VALUES (?)',(uid,))
         save_profile(self.db,uid,sender)
+        if cmd in ('/stop','/resume'):
+            blocked=cmd=='/stop'
+            with self.db:set_contact(self.db,uid,uid,blocked,'client_command')
+            self.send(cid,'Хорошо, больше не будем писать. Возобновить общение можно командой /resume.' if blocked else 'Общение возобновлено. Напишите, пожалуйста, чем можем помочь.',**({} if blocked else {'reply_markup':KEYBOARD}))
+            if self.forum:refresh_card(self,uid)
+            return
+        if contact_blocked(self.db,uid):
+            if cmd in ('/start','/menu'):
+                self.send(cid,'Вы отказались от дальнейших контактов. Если хотите снова общаться с ассистентом, отправьте /resume.')
+            return
         if cmd=='/start':
             source=txt.partition(' ')[2].strip()[:64]
             if source.startswith(PREFIX):

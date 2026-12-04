@@ -16,6 +16,15 @@ import time
 MAX_BODY = 2 * 1024 * 1024
 
 
+def local_ready(bot):
+    try:
+        return (bot.db.execute('PRAGMA foreign_keys').fetchone()==(1,) and
+                bot.db.execute('SELECT 1 FROM core_meta LIMIT 1').fetchone()==(1,) and
+                bot.db.execute('SELECT COUNT(*) FROM inbox WHERE 0').fetchone()==(0,))
+    except (sqlite3.Error,AttributeError):
+        return False
+
+
 def make_handler(bot, secret, crm_token=None):
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -46,7 +55,8 @@ def make_handler(bot, secret, crm_token=None):
             if crm_token and path in ('/crm','/crm.js'):
                 filename,kind=('crm.html','text/html; charset=utf-8') if path=='/crm' else ('crm.js','application/javascript; charset=utf-8')
                 return self.payload(200,Path(__file__).with_name(filename).read_bytes(),kind)
-            self.reply(200 if path == '/health' else 404)
+            if path=='/health':return self.reply(200 if local_ready(bot) else 503)
+            self.reply(404)
 
         def crm_request(self):
             if not crm_token: return self.reply(404)
@@ -133,7 +143,7 @@ def main():
     if bot.forum and not api('getChat',chat_id=chat).get('is_forum'):
         raise SystemExit('FORUM_MODE requires a forum supergroup')
     crm_token=os.environ['BOT_TOKEN'] if os.getenv('CRM_ENABLED')=='1' else None
-    bot.crm_url=base.rstrip('/')+'/crm?v=06c' if crm_token else None
+    bot.crm_url=base.rstrip('/')+'/crm?v=07e' if crm_token else None
     bot.reminders_enabled=bool(crm_token and os.getenv('STAFF_REMINDERS_ENABLED')=='1')
     with PilotServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret, crm_token)) as server:
         server.reminder_bot=bot

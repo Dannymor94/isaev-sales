@@ -8,7 +8,7 @@
   `python /app/backup.py /app/data/bot.sqlite3 /app/data/pre-stable-$(date -u +%Y%m%d-%H%M%S).sqlite3`
 - Note exact filename. In same console calculate SHA256 with `sha256sum /app/data/pre-stable-<stamp>.sqlite3`.
 - From a private Mac directory with permissions 700 and umask 077, authenticated Railway CLI linked to the exact production service and volume:
-  `railway volume files download /pre-stable-<stamp>.sqlite3 ./pre-stable-<stamp>.sqlite3`
+  `railway service files download /app/data/pre-stable-<stamp>.sqlite3 ./pre-stable-<stamp>.sqlite3`
   Verify `shasum -a 256 ./pre-stable-<stamp>.sqlite3` matches server. Verify locally with sqlite3 `PRAGMA integrity_check; PRAGMA foreign_key_check;` (ok and no foreign-key rows). If CLI unavailable or fails, stop; use authorized Railway SSH/SFTP alternative. Keep off-volume copy encrypted at rest (e.g. FileVault-protected Mac). Never put database in GitHub, Telegram or chat. Report only status, byte count and hash.
 - Official CLI: https://docs.railway.com/cli/volume . No new public database endpoint or storage service.
 - Local snapshot and separate verified off-volume copy must exist before merge because Railway may auto-deploy main.

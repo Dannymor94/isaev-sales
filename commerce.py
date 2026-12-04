@@ -1,4 +1,6 @@
 """Manual commercial accounting for the pilot, not a payment processor."""
+import re
+from urllib.parse import unquote
 from core import DIRECTIONS, open_deal
 from sales import active_deal
 from topics import sync_deal_owner
@@ -105,3 +107,82 @@ def create_deal(bot, actor, client, direction, product):
         db.execute('INSERT INTO deal_terms VALUES (?,?,?)',(deal,name,price))
         db.execute('INSERT INTO deal_term_events(deal_id,actor_id,product_key,product_name,price_rub) VALUES (?,?,?,?,?)',(deal,actor,key,name,price))
     return deal
+
+
+def migrate_templates(db):
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS reply_templates(
+      id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,text TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),version INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS template_events(
+      id INTEGER PRIMARY KEY,template_id INTEGER NOT NULL REFERENCES reply_templates(id),
+      actor_id INTEGER NOT NULL,name TEXT NOT NULL,text TEXT NOT NULL,active INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    """)
+    with db:
+        if not db.execute("SELECT 1 FROM core_meta WHERE key='reply_templates_v1'").fetchone():
+            db.executemany('INSERT INTO reply_templates(name,text) VALUES (?,?)',[(t['name'],t['text']) for t in TEMPLATES])
+            db.execute("INSERT INTO core_meta VALUES ('reply_templates_v1','done')")
+
+
+def templates(bot,actor,include_archived=False):
+    if actor not in bot.admins or (include_archived and actor not in bot.supervisors):
+        raise PermissionError('Template access denied')
+    return [dict(id=i,name=n,text=t,active=bool(a),version=v) for i,n,t,a,v in bot.db.execute(
+        'SELECT id,name,text,active,version FROM reply_templates WHERE active=1 OR ? ORDER BY id',(include_archived,))]
+
+
+def save_template(bot,actor,data):
+    if actor not in bot.admins or actor not in bot.supervisors:
+        raise PermissionError('Supervisor required')
+    iid,version,name,body,active=(data.get(k) for k in ('id','version','name','text','active'))
+    if not isinstance(name,str) or not name.strip() or len(name)>100 or not isinstance(body,str) or not body.strip() or len(body)>3000 or type(active) is not bool:
+        raise ValueError('Invalid template')
+    name,body=name.strip(),body.strip()
+    # Never distribute identity-bound invitation codes via shared templates.
+    if re.search(r'i_[A-Za-z0-9_-]{24}',unquote(name+'\n'+body)):
+        raise ValueError('Personal invitation code is not allowed in shared templates')
+    db=bot.db
+    with db:
+        if iid is None:
+            if not active:raise ValueError('New template must be active')
+            if db.execute('SELECT COUNT(*) FROM reply_templates').fetchone()[0]>=200:raise ValueError('Template limit')
+            iid=db.execute('INSERT INTO reply_templates(name,text,active) VALUES (?,?,?)',(name,body,int(active))).lastrowid
+            version=0
+        else:
+            if type(iid) is not int or type(version) is not int:raise ValueError('Invalid template version')
+            row=db.execute('SELECT name,text,active,version FROM reply_templates WHERE id=?',(iid,)).fetchone()
+            if not row or row[3]!=version:raise ValueError('Stale template')
+            if row[:3]==(name,body,int(active)):return {'id':iid,'version':version}
+            cur=db.execute('UPDATE reply_templates SET name=?,text=?,active=?,version=version+1 WHERE id=? AND version=?',(name,body,int(active),iid,version))
+            if cur.rowcount!=1:raise ValueError('Stale template')
+            version+=1
+        db.execute('INSERT INTO template_events(template_id,actor_id,name,text,active) VALUES (?,?,?,?,?)',(iid,actor,name,body,int(active)))
+    return {'id':iid,'version':version}
+
+
+# Manual drafts only. Dates, availability, room allocation and payment details
+# require a current administrator confirmation; never inferred from old content.
+KIZINKA_PLAYBOOK=(
+    ('first','Знакомство','Только при наличии основания и согласия на контакт.',
+     'Здравствуйте! Я помогаю Александру Исаеву с организацией его ретритов. Подскажите, пожалуйста, интересно ли Вам узнать о ближайшем ретрите в Кизинке?'),
+    ('interest','Есть интерес','Уточнить, что важно человеку; предложить актуальную программу.',
+     'Рад, что Вам интересно! Подскажите, пожалуйста, что для Вас особенно важно в этой поездке? Могу поделиться программой и рассказать об условиях участия.'),
+    ('site','Программа и сайт','Вставить проверенную актуальную ссылку на сайт перед отправкой.',
+     'Здесь собрана информация о ретрите в Кизинке: [актуальная ссылка на сайт]. Посмотрите, пожалуйста, в удобное для Вас время. Если появятся вопросы по программе или размещению, буду на связи.'),
+    ('bot','Приглашение в бот','Использовать персональную ссылку из раздела первых касаний; не отправлять при отказе.',
+     'Приглашаю Вас в нашего Telegram-бота. Там Вы сможете продолжить общение со мной и задать вопросы о ретрите: [персональная ссылка из CRM].'),
+    ('details','Вопрос об условиях','Проверить цену, наличие мест и вариант размещения у администратора; не обещать бронь.',
+     'Подскажите, пожалуйста, какой вариант размещения Вам был бы удобен? Уточню актуальные условия и наличие мест, чтобы Вы могли спокойно определиться.'),
+    ('later','Нужно время','Согласовать срок повторного контакта; без согласия не планировать повторное сообщение.',
+     'Конечно, не торопитесь. Подскажите, пожалуйста, будет ли Вам удобно, если я свяжусь с Вами позже, или лучше оставить инициативу за Вами?'),
+    ('book','Готовность к участию','Проверить наличие мест и согласовать условия с администратором; оплата только после фактического подтверждения.',
+     'Хорошо! Уточню наличие подходящего места и расскажу, как оформить участие. До подтверждения администратором бронь не считается оформленной.'),
+    ('decline','Отказ','Если человек отказался от контакта, зафиксировать отказ и прекратить сообщения. Этот текст — только ответ на текущий отказ, до установки запрета.',
+     'Спасибо, что ответили. Больше не буду Вас беспокоить. Всего доброго!'),
+)
+
+
+def kizinka_playbook(bot,actor):
+    if actor not in bot.admins:raise PermissionError('Operator required')
+    return {'items':[dict(key=k,name='Кизинка · '+n,guide=g,text=t) for k,n,g,t in KIZINKA_PLAYBOOK]}
