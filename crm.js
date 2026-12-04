@@ -118,6 +118,7 @@ function cardFor(d,data){
     }
     if(!closed){
       const task=el('details',undefined,'task');
+      task.hidden=Boolean(d.contact_blocked);
       task.append(el('summary',d.next_action?'Изменить следующее действие':'Запланировать действие'));
       const label=el('label','Что сделать'), action=el('input');action.maxLength=240;action.value=d.next_action;
       label.append(action);task.append(label);
@@ -460,6 +461,7 @@ async function renderInvites(){
   }
   firstTouch.append(panel);
 }
+function containsInviteCode(text){try{return /i_[A-Za-z0-9_-]{24}/.test(decodeURIComponent(text));}catch{return /i_[A-Za-z0-9_-]{24}/.test(text);}}
 function renderTemplateEditor(parent,items){
   const panel=el('details',undefined,'panel');panel.append(el('summary','Редактор шаблонов'));
   panel.append(el('p','Общие шаблоны для сотрудников. Изменения не отправляют сообщений клиентам.','sub'));
@@ -469,6 +471,7 @@ function renderTemplateEditor(parent,items){
     const body=el('textarea');body.maxLength=3000;body.value=item?.text||'';body.setAttribute('aria-label','Текст шаблона');row.append(body);
     function save(active){
       if(!name.value.trim()||!body.value.trim()){status.textContent='Введите название и текст шаблона.';return;}
+      if(containsInviteCode(name.value+' '+body.value)){status.textContent='Персональные ссылки нельзя сохранять в общих шаблонах.';return;}
       run(async()=>{await call('template_save',{id:item?.id??null,version:item?.version??null,name:name.value,text:body.value,active});await load();});
     }
     actionButton(row,item?'Сохранить шаблон':'Добавить шаблон',()=>save(item?.active??true));
@@ -485,7 +488,7 @@ function renderKizinka(parent,data,supervisor){
     const row=el('details',undefined,'task');row.append(el('summary',item.name),el('p',item.guide,'sub'));
     const draft=el('textarea');draft.value=item.text;draft.setAttribute('aria-label',item.name);row.append(draft);
     actionButton(row,'Копировать текст',async()=>{if(draft.value.includes('[актуальная ссылка')||draft.value.includes('[персональная ссылка')){status.textContent='Сначала вставьте проверенную ссылку.';return;}try{await navigator.clipboard.writeText(draft.value);status.textContent='Скопировано. Проверьте согласие перед отправкой.';}catch{draft.focus();draft.select();status.textContent='Скопируйте выделенный текст.';}});
-    if(supervisor)actionButton(row,'Добавить в шаблоны',()=>{if(!draft.value.trim()){status.textContent='Введите текст.';return;}if(draft.value.includes('[актуальная ссылка')||draft.value.includes('[персональная ссылка')){status.textContent='Сначала заполните ссылку. Персональные ссылки не сохраняйте в общих шаблонах.';return;}if(item.key==='bot'){status.textContent='Персональная ссылка должна оставаться только у конкретного клиента.';return;}run(async()=>{await call('template_save',{name:item.name,text:draft.value,active:true});await load();});});
+    if(supervisor)actionButton(row,'Добавить в шаблоны',()=>{if(!draft.value.trim()){status.textContent='Введите текст.';return;}if(draft.value.includes('[актуальная ссылка')||draft.value.includes('[персональная ссылка')){status.textContent='Сначала заполните ссылку. Персональные ссылки не сохраняйте в общих шаблонах.';return;}if(item.key==='bot'||containsInviteCode(draft.value)){status.textContent='Персональная ссылка должна оставаться только у конкретного клиента.';return;}run(async()=>{await call('template_save',{name:item.name,text:draft.value,active:true});await load();});});
     panel.append(row);
   }
   parent.append(panel);

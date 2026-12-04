@@ -91,3 +91,28 @@ class ContactRecoveryTests(unittest.TestCase):
         inv=self.rpc('invitations')['invitations'][0]
         self.assertEqual(inv['state'],'declined')
         self.assertIsNone(inv['url'])
+
+    def test_refusal_cancels_tasks_and_prevents_revival(self):
+        self.msg(1,2,'Hi')
+        d=self.rpc('list')['deals'][0]
+        self.rpc('next_action',id=d['id'],version=d['version'],action='Old contact',due_date='2000-01-01')
+        self.msg(2,2,'/stop')
+        d=self.rpc('list')['deals'][0]
+        self.assertEqual(d['next_action'],'')
+        with self.assertRaises(PermissionError):self.rpc('next_action',id=d['id'],version=d['version'],action='New contact',due_date='2000-01-01')
+        self.msg(3,2,'/resume')
+        self.assertEqual(self.rpc('list')['due_count'],0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM next_action_events WHERE action=''").fetchone()[0],1)
+    def test_legacy_unattributed_outbound_quarantine(self):
+        self.msg(1,2,'Hi')
+        t,m=self.db.execute('SELECT thread_id,message_id FROM reply_queue').fetchone()
+        with self.db:
+            self.db.execute("INSERT INTO inbox(update_id,state) VALUES (99,'unknown')")
+            self.db.execute("INSERT INTO outbox VALUES (99,1,'copyMessage',2,'unknown',NULL)")
+        self.calls.clear()
+        self.msg(2,1,'/send hello',t)
+        self.msg(3,1,'reply',t,m)
+        self.assertFalse(any(k['chat_id']==2 for _,k in self.calls))
+        self.rpc('incident_review',id=99,note='Synthetic manual reconciliation')
+        self.msg(4,1,'/send hello',t)
+        self.assertTrue(any(k['chat_id']==2 for _,k in self.calls))

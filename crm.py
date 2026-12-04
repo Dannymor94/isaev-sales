@@ -249,9 +249,10 @@ def dispatch(bot, token, data):
     if op in ('next_action','classify'):
         deal,version=data.get('id'),data.get('version')
         if type(deal) is not int or type(version) is not int: raise ValueError('Invalid deal operation')
-        visible_deal(bot,deal,actor)
+        client=visible_deal(bot,deal,actor)[0]
         with bot.db:
             if op=='next_action':
+                if data.get('action') and stable.contact_blocked(bot.db,client):raise PermissionError('Contact refused')
                 version=set_next_action(bot.db,deal,version,actor,data.get('action'),data.get('due_date'))
             else:
                 version=classify_general(bot.db,deal,version,actor,data.get('direction'))

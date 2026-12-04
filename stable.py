@@ -46,6 +46,9 @@ def migrate_stable(db):
         db.execute("UPDATE staff_reminders SET state='unknown' WHERE state='sending'")
         for (uid,) in db.execute("SELECT target_id FROM invitations WHERE state='declined' AND NOT EXISTS(SELECT 1 FROM contact_restrictions WHERE client_id=target_id)").fetchall():
             set_contact(db,uid,0,True,'legacy_invitation_declined')
+        # Clean tasks created under earlier candidates while contact was blocked.
+        for uid,actor in db.execute('SELECT client_id,actor_id FROM contact_restrictions WHERE blocked=1').fetchall():
+            cancel_contact_tasks(db,uid,actor)
 
 
 def contact_blocked(db,client):
@@ -78,7 +81,17 @@ def set_contact(db,client,actor,blocked,reason):
             db.execute("INSERT INTO followup_events(deal_id,actor_id,kind,due_at) VALUES (?,?,'cancelled',?)",(deal,actor,due))
             db.execute('DELETE FROM followup_drafts WHERE deal_id=?',(deal,))
             db.execute('UPDATE deals SET version=version+1 WHERE id=?',(deal,))
+        cancel_contact_tasks(db,client,actor)
     db.execute('UPDATE profiles SET version=version+1 WHERE client_id=?',(client,))
+
+
+def cancel_contact_tasks(db,client,actor):
+    # All current next actions are untyped contact work; require a new explicit
+    # action after resume. Financial records and agreed terms are untouched.
+    for (deal,) in db.execute('SELECT a.deal_id FROM deal_next_actions a JOIN deals d ON d.id=a.deal_id WHERE d.client_id=?',(client,)).fetchall():
+        db.execute('DELETE FROM deal_next_actions WHERE deal_id=?',(deal,))
+        db.execute("INSERT INTO next_action_events(deal_id,action,due_date,actor_id) VALUES (?,'','',?)",(deal,actor))
+        db.execute('UPDATE deals SET version=version+1 WHERE id=?',(deal,))
 
 
 def stop_contact(bot,actor,client,profile_version):
@@ -113,9 +126,10 @@ def answered(db, client, chat, thread, ref):
 
 
 def outbound_unresolved(bot,client):
-    return bool(bot.db.execute("""SELECT 1 FROM update_context c JOIN outbox o ON o.update_id=c.update_id
-      LEFT JOIN incident_reviews r ON r.update_id=c.update_id
-      WHERE c.client_id=? AND c.direction='out' AND o.target=? AND o.method IN ('sendMessage','copyMessage')
+    return bool(bot.db.execute("""SELECT 1 FROM outbox o LEFT JOIN update_context c ON c.update_id=o.update_id
+      LEFT JOIN incident_reviews r ON r.update_id=o.update_id
+      WHERE (c.update_id IS NULL OR (c.client_id=? AND c.direction='out'))
+      AND o.target=? AND o.method IN ('sendMessage','copyMessage')
       AND o.state IN ('sending','unknown') AND r.update_id IS NULL LIMIT 1""",(client,client)).fetchone())
 
 

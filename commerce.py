@@ -1,4 +1,6 @@
 """Manual commercial accounting for the pilot, not a payment processor."""
+import re
+from urllib.parse import unquote
 from core import DIRECTIONS, open_deal
 from sales import active_deal
 from topics import sync_deal_owner
@@ -137,6 +139,9 @@ def save_template(bot,actor,data):
     if not isinstance(name,str) or not name.strip() or len(name)>100 or not isinstance(body,str) or not body.strip() or len(body)>3000 or type(active) is not bool:
         raise ValueError('Invalid template')
     name,body=name.strip(),body.strip()
+    # Never distribute identity-bound invitation codes via shared templates.
+    if re.search(r'i_[A-Za-z0-9_-]{24}',unquote(name+'\n'+body)):
+        raise ValueError('Personal invitation code is not allowed in shared templates')
     db=bot.db
     with db:
         if iid is None:

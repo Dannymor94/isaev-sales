@@ -52,3 +52,9 @@ class ManagerControlsTests(unittest.TestCase):
         with self.db:open_deal(self.db,2,d['direction'],d['product'])
         with self.assertRaises(ValueError):self.rpc('deal_reopen',id=d['id'],version=v,reason='Conflict')
         self.assertEqual(self.db.execute('SELECT stage FROM deals WHERE id=?',(d['id'],)).fetchone()[0],'lost')
+
+    def test_shared_template_rejects_personal_invitation(self):
+        code='i_'+'A'*24
+        for name,body in [('Test','https://t.me/SyntheticBot?start='+code),(code,'Test'),('Test','https://t.me/SyntheticBot?start=%69%5F'+'A'*24)]:
+            with self.assertRaises(ValueError):self.rpc('template_save',name=name,text=body,active=True)
+        self.assertEqual(len(self.rpc('catalog')['templates']),5)
