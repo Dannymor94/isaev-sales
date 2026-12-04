@@ -64,6 +64,8 @@ function cardFor(d,data){
     const head=el('div',undefined,'deal-head'), names=el('div');
     names.append(el('h2',d.name));const dirTag=el('span',labels[d.direction]||d.direction,'direction-tag');dirTag.dataset.direction=d.direction;names.append(dirTag);if(d.product_name)names.append(el('p',d.product_name,'sub'));head.append(names,el('span',d.price_rub===null?'—':money(d.price_rub),'amount'));card.append(head);
     // The stage select is the single status control; its border follows the stage.
+    if(d.contact_blocked)card.append(el('p','Не связываться · отказ клиента','due'));
+    if(d.topic_state==='unknown')card.append(el('p','Тема требует восстановления','due'));
     if(d.followup_due)card.append(el('p',(d.followup_ready?'Черновик готов · ':'Черновик · ')+d.followup_due.replace('T',' ')+' МСК',d.followup_ready?'due':'sub'));
     if(d.next_action)card.append(el('p',d.next_action+' · '+d.due_date,d.is_due?'due':'sub'));
     const actions=el('div',undefined,'actions'), select=el('select');
@@ -86,8 +88,13 @@ function cardFor(d,data){
     const body=el('div');details.append(body);
     body.append(el('p',d.owner_id?'Ответственный назначен':'Без ответственного','sub'));
     body.append(el('p',d.price_rub===null?'Стоимость не указана':'Внесено '+money(d.paid_rub)+' · остаток '+money(d.balance_rub),'sub'));
-    if(catalogData.templates.length)renderQuickReplies(body);
-    if(d.followup_due||!['won','lost'].includes(d.stage))renderFollowup(body,d,data);
+    if(d.contact_blocked)body.append(el('p','Отправка заблокирована. Только клиент может возобновить общение через /resume.','sub'));
+    else{
+      if(catalogData.templates.length)renderQuickReplies(body);
+      actionButton(body,'Зафиксировать отказ от контакта',()=>{if(window.confirm('Клиент отказался от дальнейших сообщений? Черновики будут отменены.'))run(async()=>{await call('contact_stop',{client_id:d.client_id,profile_version:d.profile_version});await load();});});
+    }
+    if(data.supervisor&&d.topic_state==='unknown')actionButton(body,'Восстановить подтверждённую тему',()=>run(async()=>{await call('topic_recover',{client_id:d.client_id});await load();}));
+    if(!d.contact_blocked&&(d.followup_due||!['won','lost'].includes(d.stage)))renderFollowup(body,d,data);
     renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
     if(!closed){

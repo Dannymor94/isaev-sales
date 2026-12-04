@@ -100,6 +100,8 @@ def card_text(db, uid):
     if user: lines.append('@'+user)
     if source: lines.append('Источник: '+clean(source,100))
     lines.append('Ответственный: '+('назначен' if owner else 'не назначен'))
+    from stable import contact_blocked
+    if contact_blocked(db,uid):lines.append('НЕ СВЯЗЫВАТЬСЯ · отказ клиента')
     deals=db.execute("""SELECT d.direction,d.stage,a.action,a.due_date,t.product_name,t.price_rub
       FROM deals d LEFT JOIN deal_next_actions a ON a.deal_id=d.id
       LEFT JOIN deal_terms t ON t.deal_id=d.id
@@ -217,3 +219,28 @@ def ensure_topic(bot, uid):
                 db.execute("UPDATE client_topics SET card_state='unknown' WHERE chat_id=? AND client_id=?",(chat,uid))
             raise
     return thread
+
+
+def recover_confirmed_topic(bot,actor,uid):
+    """Repair only a uniquely confirmed createForumTopic crash window; no Telegram call."""
+    if actor not in bot.supervisors or actor not in bot.admins or not bot.forum or type(uid) is not int or uid not in bot.testers:
+        raise PermissionError('Supervisor required')
+    db,chat=bot.db,bot.admin_chat
+    with db:
+        row=db.execute("SELECT thread_id,state,card_state FROM client_topics WHERE chat_id=? AND client_id=?",(chat,uid)).fetchone()
+        if row!=(None,'unknown','pending'):raise ValueError('No recoverable topic creation')
+        evidence=db.execute("""SELECT o.update_id,o.result_id FROM outbox o JOIN update_context c ON c.update_id=o.update_id
+            WHERE c.client_id=? AND c.direction='in' AND c.source_chat=? AND o.method='createForumTopic'
+            AND o.target=? AND o.state='confirmed' AND o.result_id>1""",(uid,uid,chat)).fetchall()
+        if len(evidence)!=1:raise ValueError('No unique confirmed topic evidence')
+        update,thread=evidence[0]
+        if db.execute('SELECT 1 FROM client_topics WHERE chat_id=? AND thread_id=?',(chat,thread)).fetchone():
+            raise ValueError('Topic already mapped')
+        if db.execute('SELECT 1 FROM scoped_routes WHERE chat_id=? AND thread_id=?',(chat,thread)).fetchone():
+            raise ValueError('Existing routes need manual investigation')
+        if db.execute('SELECT 1 FROM topic_cards WHERE chat_id=? AND client_id=?',(chat,uid)).fetchone():
+            raise ValueError('Existing card requires investigation')
+        cur=db.execute("UPDATE client_topics SET state='ready',thread_id=? WHERE chat_id=? AND client_id=? AND state='unknown' AND thread_id IS NULL AND card_state='pending'",(thread,chat,uid))
+        if cur.rowcount!=1:raise ValueError('Stale topic')
+        db.execute('INSERT INTO topic_recovery_events(client_id,chat_id,thread_id,actor_id,evidence_update) VALUES (?,?,?,?,?)',(uid,chat,thread,actor,update))
+    return {'ok':True,'thread_id':thread}
