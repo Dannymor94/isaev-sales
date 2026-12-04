@@ -37,3 +37,6 @@ Fixed CSS hiding direct catalog detail summaries (browser failure in run 4737413
 
 ### Consolidated audit candidate
 103 tests and all four browser widths passed on 38164de. Audit fixes: refuse old and new contact tasks while blocked; conservatively quarantine legacy unknown client-target sends lacking update_context; reject recognizable identity-bound invitation codes in shared templates. Added exact V0.6 migration/backup/restore/rollback drill alongside V0.4 drill. No production data. Release gate requires new exact-HEAD CI, off-volume current backup, verified one instance and live two-account smoke. No merge or deploy authorized in this audit cycle.
+
+### V0.7.1 live-pilot UX feedback
+User screenshots confirm V0.7 Mini App loaded, client message delivered to existing topic, bot confirmed staff Reply. End-to-end recipient verification reported by user; reply to an older message correctly keeps newer enquiry waiting. Three local display-density presets (13/15/17 px), compact default, immediate switching via header Aa, local non-sensitive preference only, no database or provider changes. Separate hotfix PR; production unchanged until authorized merge. Real Telegram WebView zoom and second-client isolation still require live verification.
