@@ -61,6 +61,11 @@ def set_contact(db,client,actor,blocked,reason):
       ON CONFLICT(client_id) DO UPDATE SET blocked=excluded.blocked,actor_id=excluded.actor_id,changed_at=CURRENT_TIMESTAMP""",(client,int(blocked),actor))
     db.execute('INSERT INTO contact_restriction_events(client_id,blocked,actor_id,reason) VALUES (?,?,?,?)',(client,int(blocked),actor,reason))
     if blocked:
+        # Keep the pre-bot record terminal for outreach even after /resume.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prospects'").fetchone():
+            cur=db.execute("UPDATE prospects SET permission='declined',version=version+1 WHERE target_id=? AND permission!='declined'",(client,))
+            if cur.rowcount:
+                db.execute("INSERT INTO prospect_events(target_id,actor_id,kind,note) VALUES (?,?,'declined',?)",(client,actor,reason))
         # A refusal terminates old contact work, even after a later explicit resume.
         waiting=db.execute('SELECT update_id FROM reply_queue WHERE client_id=?',(client,)).fetchone()
         if waiting:

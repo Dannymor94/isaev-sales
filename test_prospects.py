@@ -56,3 +56,13 @@ class ProspectTests(unittest.TestCase):
         self.assertEqual(self.rpc('prospects',search='missing')['total'],0)
         self.bot.testers.remove(2)
         self.assertEqual(self.rpc('prospects')['total'],0)
+
+    def test_client_stop_resume_does_not_restore_outreach_consent(self):
+        self.create()
+        self.event('permission_granted',0)
+        for n,command in [(1,'/stop'),(2,'/resume')]:
+            self.bot.handle({'update_id':n,'message':{'chat':{'id':2,'type':'private'},'from':{'id':2,'first_name':'Test'},'message_id':n,'text':command}})
+        self.assertFalse(contact_blocked(self.db,2))
+        self.assertEqual(self.item()['permission'],'declined')
+        with self.assertRaises(PermissionError):self.rpc('prospect_invite',target_id=2,version=self.item()['version'])
+        with self.assertRaises(PermissionError):self.rpc('invite_prepare',target_id=2,source='test',direction='tours',permission=True)

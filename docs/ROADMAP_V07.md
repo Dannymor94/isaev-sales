@@ -24,3 +24,4 @@ Release gates: draft PR, CI, backup and verified deployment, live smoke. Product
 
 ### V0.7 package 1
 Manual pre-bot prospects, supervisor-only, allowlisted Telegram numeric ID, deduplicated record, explicit recorded consent, contact outcomes, last ten events, search/pagination. No network sends. Existing invitation workflow reused, identity-bound redemption; consent gate applies to existing invite_prepare. Refusal terminal for prospect outreach, shared contact restriction. Unknown numeric identities and real client import remain outside pilot. Exact client profile and full timeline next.
+Client /stop and operator refusal also permanently close the pre-bot prospect permission, even if /resume later permits direct bot conversations. No implicit renewal of outreach consent.
