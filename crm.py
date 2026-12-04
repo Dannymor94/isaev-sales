@@ -8,7 +8,7 @@ import time
 from urllib.parse import parse_qsl
 from core import DIRECTIONS, DEAL_DIRECTIONS, STAGES, change_stage
 from topics import claim, refresh_deal_card, refresh_card, recover_confirmed_topic, recover_confirmed_card
-from sales import today, set_next_action, classify_general
+from sales import today, set_next_action, classify_general, reopen_deal
 import first_touch
 import commerce
 import stable
@@ -145,7 +145,12 @@ def dispatch(bot, token, data):
         else:version=stable.finish_followup(bot,actor,deal,version,data.get('kind'))
         return {'version':version}
     if op=='catalog':
-        return {'products':commerce.products(bot,actor),'templates':commerce.TEMPLATES,'preferences':stable.preferences(bot,actor)}
+        return {'products':commerce.products(bot,actor),'templates':commerce.templates(bot,actor),'preferences':stable.preferences(bot,actor)}
+    if op=='templates_admin':return {'items':commerce.templates(bot,actor,True)}
+    if op=='template_save':return commerce.save_template(bot,actor,data)
+    if op=='deal_reopen':
+        version=reopen_deal(bot,actor,data.get('id'),data.get('version'),data.get('reason'))
+        refresh_deal_card(bot,data['id']);return {'version':version}
     if op=='product_save':
         with bot.db:
             iid=commerce.save_product(bot,actor,data)

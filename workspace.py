@@ -71,6 +71,7 @@ def history(bot,actor,uid,offset=0):
     timeline AS (
       SELECT 'note' kind,id seq,created_at stamp,actor_id actor,NULL deal,note detail,NULL extra FROM client_notes WHERE client_id=:uid
       UNION ALL SELECT 'stage',e.id,e.created_at,e.actor_id,e.deal_id,e.new_stage,e.old_stage FROM deal_events e JOIN allowed a ON a.id=e.deal_id
+      UNION ALL SELECT 'correction',e.id,e.created_at,e.actor_id,e.deal_id,e.reason,e.old_stage FROM deal_corrections e JOIN allowed a ON a.id=e.deal_id
       UNION ALL SELECT 'task',e.id,e.created_at,e.actor_id,e.deal_id,e.action,e.due_date FROM next_action_events e JOIN allowed a ON a.id=e.deal_id
       UNION ALL SELECT 'terms',e.id,e.created_at,e.actor_id,e.deal_id,e.product_name,CAST(e.price_rub AS TEXT) FROM deal_term_events e JOIN allowed a ON a.id=e.deal_id
       UNION ALL SELECT 'payment',e.id,e.created_at,e.actor_id,e.deal_id,e.note,CAST(e.amount_rub AS TEXT) FROM payment_entries e JOIN allowed a ON a.id=e.deal_id

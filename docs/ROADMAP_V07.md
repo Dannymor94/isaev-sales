@@ -28,3 +28,6 @@ Client /stop and operator refusal also permanently close the pre-bot prospect pe
 
 ### V0.7 package 2
 Exact client directory independent of the capped deal registry, including profiles without deals. Search and pages. One client workspace shows accessible deals and total recorded payments, Telegram topic, owner, contact restriction, waiting status, supervisor-only pre-bot context, append-only notes and paged operational history. Profile ownership checked on every read/write; financial/deal history uses the same per-deal owner scope as CRM. No new message storage or sends. Historical rows without an inbox timestamp are not fabricated. Notes use profile version CAS. Next: templates, terminal corrections, session improvement and Kizinka content.
+
+### V0.7 package 3
+Editable shared response templates: supervisor-only create/edit/archive, version CAS, append-only change journal, seeded defaults once. Operators see active templates only. Explicit supervisor correction reopens terminal deal to working with required reason and audit; rejects duplicate active deal, preserves payment ledger, clears old tasks/drafts, uses current profile owner. Normal stage transition remains locked. No client sends. Session extension and Kizinka playbook next.

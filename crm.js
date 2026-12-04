@@ -106,6 +106,11 @@ function cardFor(d,data){
     if(!d.contact_blocked&&(d.followup_due||!['won','lost'].includes(d.stage)))renderFollowup(body,d,data);
     renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
+    if(closed&&data.supervisor){
+      const correction=el('details',undefined,'task');correction.append(el('summary','Исправить закрытие сделки'),el('p','Вернуть в работу, сохранив оплаты и историю. Старые задачи и черновики не возобновятся.','sub'));
+      const reason=el('textarea');reason.maxLength=500;reason.setAttribute('aria-label','Причина исправления');correction.append(reason);
+      actionButton(correction,'Вернуть в работу',()=>{if(!reason.value.trim()){status.textContent='Укажите причину.';return;}if(window.confirm('Вернуть сделку в работу?'))run(async()=>{await call('deal_reopen',{id:d.id,version:d.version,reason:reason.value});stage='all';expanded=d.id;await load();});});body.append(correction);
+    }
     if(!closed){
       const task=el('details',undefined,'task');
       task.append(el('summary',d.next_action?'Изменить следующее действие':'Запланировать действие'));
@@ -317,7 +322,7 @@ function renderCatalog(data){
   const template=el('select');template.setAttribute('aria-label','Шаблон ответа');
   for(const [i,t] of catalogData.templates.entries()){const o=el('option',t.name);o.value=String(i);template.append(o);}
   const draft=el('textarea');draft.setAttribute('aria-label','Текст ответа');draft.value=catalogData.templates[0]?.text||'';
-  template.addEventListener('change',()=>{draft.value=catalogData.templates[Number(template.value)].text;});
+  template.addEventListener('change',()=>{draft.value=catalogData.templates[Number(template.value)]?.text||'';});
   panel.append(template,draft);
   actionButton(panel,'Копировать ответ',async()=>{try{await navigator.clipboard.writeText(draft.value);status.textContent='Скопировано.';}catch{draft.focus();draft.select();status.textContent='Скопируйте выделенный текст.';}});
   panel.append(el('h3','Услуги и продукты'));
@@ -373,7 +378,7 @@ function renderClientProfile(d){
   const note=el('textarea');note.maxLength=1000;note.setAttribute('aria-label','Заметка о клиенте');note.placeholder='Важная информация для сопровождения';
   note.dataset.recovery='Заметка клиента #'+d.client_id;note.dataset.deal='client-'+d.client_id;note.dataset.original='';
   notes.append(note);actionButton(notes,'Добавить заметку',()=>{if(!note.value.trim()){status.textContent='Введите заметку.';return;}run(async()=>{await call('client_note',{client_id:d.client_id,profile_version:d.profile_version,note:note.value});clientHistoryOffset=0;await load();});});
-  const names={note:'Заметка',stage:'Стадия',task:'Задача',terms:'Условия',payment:'Оплата / возврат',classification:'Направление',followup:'Черновик',owner:'Ответственный',restriction:'Ограничение контакта',prospect:'Первое касание',invitation:'Приглашение',message:'Событие переписки',reply_review:'Проверка обращения'};
+  const names={note:'Заметка',correction:'Исправление закрытия',stage:'Стадия',task:'Задача',terms:'Условия',payment:'Оплата / возврат',classification:'Направление',followup:'Черновик',owner:'Ответственный',restriction:'Ограничение контакта',prospect:'Первое касание',invitation:'Приглашение',message:'Событие переписки',reply_review:'Проверка обращения'};
   for(const e of d.history.items){
     const row=el('article',undefined,'task');row.append(el('p',(names[e.kind]||e.kind)+(e.deal_id?' · сделка #'+e.deal_id:'')),el('p',e.created_at+' UTC'+(e.actor_id?' · #'+e.actor_id:''),'sub'));
     const value=e.kind==='stage'?(labels[e.detail]||e.detail):e.kind==='classification'?(labels[e.detail]||e.detail):e.detail;
@@ -450,6 +455,24 @@ async function renderInvites(){
   }
   firstTouch.append(panel);
 }
+function renderTemplateEditor(parent,items){
+  const panel=el('details',undefined,'panel');panel.append(el('summary','Редактор шаблонов'));
+  panel.append(el('p','Общие шаблоны для сотрудников. Изменения не отправляют сообщений клиентам.','sub'));
+  function form(item){
+    const row=el('details',undefined,'task');row.append(el('summary',item?item.name+(item.active?'':' · архив'):'Новый шаблон'));
+    const name=field(row,'Название шаблона','text',item?.name||'');name.maxLength=100;
+    const body=el('textarea');body.maxLength=3000;body.value=item?.text||'';body.setAttribute('aria-label','Текст шаблона');row.append(body);
+    function save(active){
+      if(!name.value.trim()||!body.value.trim()){status.textContent='Введите название и текст шаблона.';return;}
+      run(async()=>{await call('template_save',{id:item?.id??null,version:item?.version??null,name:name.value,text:body.value,active});await load();});
+    }
+    actionButton(row,item?'Сохранить шаблон':'Добавить шаблон',()=>save(item?.active??true));
+    if(item)actionButton(row,item.active?'Архивировать шаблон':'Восстановить шаблон',()=>{if(window.confirm('Изменить доступность шаблона?'))save(!item.active);});
+    panel.append(row);
+  }
+  form(null);for(const item of items)form(item);
+  parent.append(panel);
+}
 function renderDiagnostics(parent,d){
   const panel=el('details',undefined,'panel');panel.append(el('summary','Состояние системы'));
   for(const [name,n] of [['Неопределённые операции',d.unknown_updates],['Проблемные темы',d.unknown_topics],['Проблемные карточки',d.unknown_cards],['Ждут ответа',d.waiting],['Неопределённые служебные сводки',d.staff_reminder_unknown],['Восстановлено тем',d.topic_recoveries],['Восстановлено карточек',d.card_recoveries]])
@@ -513,7 +536,7 @@ async function load(){
       prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();
     }
   }
-  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(diag)renderDiagnostics(catalog,diag);}
+  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);if(diag)renderDiagnostics(catalog,diag);}
 }
 async function run(action,{refreshOnly=false}={}){
   if(busy||expired||(stale&&!refreshOnly))return;

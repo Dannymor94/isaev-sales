@@ -105,3 +105,52 @@ def create_deal(bot, actor, client, direction, product):
         db.execute('INSERT INTO deal_terms VALUES (?,?,?)',(deal,name,price))
         db.execute('INSERT INTO deal_term_events(deal_id,actor_id,product_key,product_name,price_rub) VALUES (?,?,?,?,?)',(deal,actor,key,name,price))
     return deal
+
+
+def migrate_templates(db):
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS reply_templates(
+      id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,text TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),version INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS template_events(
+      id INTEGER PRIMARY KEY,template_id INTEGER NOT NULL REFERENCES reply_templates(id),
+      actor_id INTEGER NOT NULL,name TEXT NOT NULL,text TEXT NOT NULL,active INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    """)
+    with db:
+        if not db.execute("SELECT 1 FROM core_meta WHERE key='reply_templates_v1'").fetchone():
+            db.executemany('INSERT INTO reply_templates(name,text) VALUES (?,?)',[(t['name'],t['text']) for t in TEMPLATES])
+            db.execute("INSERT INTO core_meta VALUES ('reply_templates_v1','done')")
+
+
+def templates(bot,actor,include_archived=False):
+    if actor not in bot.admins or (include_archived and actor not in bot.supervisors):
+        raise PermissionError('Template access denied')
+    return [dict(id=i,name=n,text=t,active=bool(a),version=v) for i,n,t,a,v in bot.db.execute(
+        'SELECT id,name,text,active,version FROM reply_templates WHERE active=1 OR ? ORDER BY id',(include_archived,))]
+
+
+def save_template(bot,actor,data):
+    if actor not in bot.admins or actor not in bot.supervisors:
+        raise PermissionError('Supervisor required')
+    iid,version,name,body,active=(data.get(k) for k in ('id','version','name','text','active'))
+    if not isinstance(name,str) or not name.strip() or len(name)>100 or not isinstance(body,str) or not body.strip() or len(body)>3000 or type(active) is not bool:
+        raise ValueError('Invalid template')
+    name,body=name.strip(),body.strip()
+    db=bot.db
+    with db:
+        if iid is None:
+            if not active:raise ValueError('New template must be active')
+            if db.execute('SELECT COUNT(*) FROM reply_templates').fetchone()[0]>=200:raise ValueError('Template limit')
+            iid=db.execute('INSERT INTO reply_templates(name,text,active) VALUES (?,?,?)',(name,body,int(active))).lastrowid
+            version=0
+        else:
+            if type(iid) is not int or type(version) is not int:raise ValueError('Invalid template version')
+            row=db.execute('SELECT name,text,active,version FROM reply_templates WHERE id=?',(iid,)).fetchone()
+            if not row or row[3]!=version:raise ValueError('Stale template')
+            if row[:3]==(name,body,int(active)):return {'id':iid,'version':version}
+            cur=db.execute('UPDATE reply_templates SET name=?,text=?,active=?,version=version+1 WHERE id=? AND version=?',(name,body,int(active),iid,version))
+            if cur.rowcount!=1:raise ValueError('Stale template')
+            version+=1
+        db.execute('INSERT INTO template_events(template_id,actor_id,name,text,active) VALUES (?,?,?,?,?)',(iid,actor,name,body,int(active)))
+    return {'id':iid,'version':version}
