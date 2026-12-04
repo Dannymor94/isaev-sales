@@ -22,6 +22,8 @@ let catalogData={products:[],templates:[],preferences:{}};
 const catalog=document.getElementById('catalog');
 const money=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:0}).format(n);
 const firstTouch=document.getElementById('first-touch');
+const prospectPage=document.getElementById('prospects');
+let prospectSearch='',prospectOffset=0;
 function el(tag,text,cls){const node=document.createElement(tag); if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
 async function call(op,extra={}){
   const res=await fetch('/crm/api',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({op,init_data:app.initData,...extra})});
@@ -333,6 +335,40 @@ function renderCatalog(data){
   }
   catalog.append(panel);
 }
+function renderProspects(data){
+  prospectPage.replaceChildren();prospectPage.hidden=false;
+  const panel=el('details',undefined,'panel');panel.open=true;panel.append(el('summary','Потенциальные клиенты · '+data.total));
+  panel.append(el('p','Закрытый пилот: только разрешённые ID. Согласие и результаты общения фиксируются вручную.','sub'));
+  const search=field(panel,'Поиск контакта','search',prospectSearch);
+  actionButton(panel,'Найти',()=>{prospectSearch=search.value;prospectOffset=0;run(load);});
+  const form=el('details',undefined,'task');form.append(el('summary','Добавить контакт'));
+  const name=field(form,'Имя'),target=field(form,'Telegram ID тестера'),source=field(form,'Источник / прошлый тур');
+  target.inputMode='numeric';name.maxLength=120;source.maxLength=100;
+  const dir=el('select');dir.setAttribute('aria-label','Направление контакта');
+  for(const key of ['tours','consultations','books','yoga','general']){const o=el('option',labels[key]);o.value=key;dir.append(o);}form.append(dir);
+  actionButton(form,'Сохранить контакт',()=>{const id=Number(target.value);if(!Number.isSafeInteger(id)||id<=0||!name.value.trim()||!source.value.trim()){status.textContent='Укажите имя, ID и источник.';return;}run(async()=>{await call('prospect_create',{target_id:id,name:name.value,source:source.value,direction:dir.value});prospectSearch='';prospectOffset=0;await load();});});
+  panel.append(form);
+  const eventLabels={created:'Создан',permission_granted:'Согласие',contacted:'Связались',no_reply:'Нет ответа',interested:'Есть интерес',question:'Есть вопрос',declined:'Отказ',note:'Заметка'};
+  for(const d of data.items){
+    const row=el('details',undefined,'task');row.append(el('summary',d.name+' · '+({unknown:'Согласие не подтверждено',granted:'Согласие есть',declined:'Не связываться'}[d.permission])));
+    row.append(el('p','#'+d.target_id+' · '+d.source+' · '+labels[d.direction],'sub'));
+    if(d.invitation_state)row.append(el('p','Приглашение: '+({prepared:'подготовлено',sent:'отправлено вручную',joined:'перешёл в бот',declined:'отказ'}[d.invitation_state]),'sub'));
+    if(d.profile_exists)row.append(el('p','Профиль в боте существует','sub'));
+    const kind=el('select');kind.setAttribute('aria-label','Результат контакта '+d.target_id);
+    const allowed=d.permission==='declined'?['note']:d.permission==='granted'?['contacted','no_reply','interested','question','declined','note']:['permission_granted','declined','note'];
+    for(const k of allowed){const o=el('option',eventLabels[k]);o.value=k;kind.append(o);}
+    const note=el('textarea');note.maxLength=500;note.placeholder='Основание согласия или результат общения';note.setAttribute('aria-label','Заметка контакта '+d.target_id);
+    row.append(kind,note);
+    actionButton(row,'Записать результат',()=>{if(!note.value.trim()){status.textContent='Укажите основание или результат.';return;}if(kind.value==='declined'&&!window.confirm('Зафиксировать отказ от дальнейших контактов?'))return;run(async()=>{await call('prospect_event',{target_id:d.target_id,version:d.version,kind:kind.value,note:note.value});await load();});});
+    if(d.permission==='granted'&&!d.invitation_state)actionButton(row,'Подготовить ссылку в бот',()=>run(async()=>{await call('prospect_invite',{target_id:d.target_id,version:d.version});await load();}));
+    if(d.history.length){const history=el('details');history.append(el('summary','Последние записи'));for(const e of d.history)history.append(el('p',(eventLabels[e.kind]||e.kind)+' · '+e.created_at+' UTC: '+e.note,'sub'));row.append(history);}
+    panel.append(row);
+  }
+  if(!data.items.length)panel.append(el('p','Контактов пока нет.','empty'));
+  if(data.offset>0)actionButton(panel,'Предыдущие',()=>{prospectOffset=Math.max(0,data.offset-data.limit);run(load);});
+  if(data.offset+data.items.length<data.total)actionButton(panel,'Следующие',()=>{prospectOffset=data.offset+data.limit;run(load);});
+  prospectPage.append(panel);
+}
 async function renderInvites(){
   const data=await call('invitations');
   firstTouch.replaceChildren();
@@ -393,7 +429,7 @@ function renderRecovery(){
   const b=actionButton(recovery,'Удалить временные черновики',()=>{recovered=[];renderRecovery();});b.dataset.safe='true';
 }
 function clearPrivate(){
-  for(const id of ['home','dialogs','contact-list','deals','summary','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();
+  for(const id of ['home','dialogs','contact-list','deals','summary','prospects','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();
   count.textContent='';catalogData={products:[],templates:[],preferences:{}};recovered=[];renderRecovery();
 }
 function lockControls(){
@@ -416,7 +452,7 @@ async function load(){
   const data=await call('list');
   if(requested==='home'){const due=await call('list',{work:'due'}),queue=await call('reply_queue');renderHome(data,due,queue,data.supervisor?await call('incidents'):null);}
   else if(requested==='dialogs')renderClients(data,true,await call('reply_queue'));
-  else if(requested==='contacts'){renderClients(data,false);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();}
+  else if(requested==='contacts'){const pre=data.supervisor?await call('prospects',{search:prospectSearch,offset:prospectOffset}):null;renderClients(data,false);prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();}
   else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(diag)renderDiagnostics(catalog,diag);}
 }
 async function run(action,{refreshOnly=false}={}){

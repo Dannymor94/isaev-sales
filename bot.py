@@ -3,6 +3,7 @@ from pathlib import Path
 from core import DIRECTIONS, migrate, open_deal, remember_route, lookup_route, Delivery, recover_interrupted
 from topics import migrate_topics, save_profile, supervisor_ids, claim, sync_deal_owner, topic_client, ensure_topic, refresh_card
 from first_touch import migrate_invites, redeem, PREFIX
+from prospects import migrate_prospects
 from stable import migrate_stable, remember_context, expect_reply, link_reply, answered, outbound_unresolved, contact_blocked, set_contact
 
 MENU = {'Туры и ретриты':'Расскажите, какое путешествие вас интересует. Ассистент поможет узнать программу и условия.', 'Консультации':'Напишите, что хотели бы узнать о консультациях. Ассистент подскажет формат и доступное время.', 'Книги':'Напишите, какая книга или формат вас интересует. Ассистент поможет с заказом.', 'Йога и медитация':'Напишите, какая практика вас интересует. Ассистент подскажет расписание и условия.', 'Написать ассистенту':'Напишите ваш вопрос в этом чате. Ассистент ответит здесь.'}
@@ -41,6 +42,7 @@ class Bot:
         migrate_topics(db)
         migrate_invites(db)
         migrate_stable(db)
+        migrate_prospects(db)
         recover_interrupted(db)
         self.forum=forum
         self.supervisors=supervisor_ids(admins,supervisors)

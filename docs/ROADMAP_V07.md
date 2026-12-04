@@ -21,3 +21,6 @@ Release gates: draft PR, CI, backup and verified deployment, live smoke. Product
 - Refusal ends old waiting items, invitations and drafts; resume does not revive them.
 - Recoverable CRM error retains visible fields and in-memory followup text/date; all mutation controls lock until explicit refresh. Auth denial clears private data. No automatic replay. Other forms are not stored across refresh.
 - Supervisor diagnostic counters and lightweight local DB readiness on /health. No provider calls; not a full external delivery check.
+
+### V0.7 package 1
+Manual pre-bot prospects, supervisor-only, allowlisted Telegram numeric ID, deduplicated record, explicit recorded consent, contact outcomes, last ten events, search/pagination. No network sends. Existing invitation workflow reused, identity-bound redemption; consent gate applies to existing invite_prepare. Refusal terminal for prospect outreach, shared contact restriction. Unknown numeric identities and real client import remain outside pilot. Exact client profile and full timeline next.

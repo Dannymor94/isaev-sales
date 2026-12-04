@@ -8,6 +8,7 @@ import secrets
 from core import DIRECTIONS, open_deal
 from topics import sync_deal_owner
 from stable import contact_blocked, set_contact
+from prospects import invite_allowed
 
 PREFIX='i_'
 INTRO='Здравствуйте! Я помогаю Александру Исаеву с организацией его мероприятий. Подскажите, было бы вам интересно узнать о ближайших турах и практиках? Если нет — больше не буду беспокоить.'
@@ -46,7 +47,7 @@ def event(db, iid, state, actor):
 
 def prepare(bot, actor, target, source, direction, permission):
     require_supervisor(bot,actor)
-    if type(target) is not int or target not in bot.testers or permission is not True or contact_blocked(bot.db,target):
+    if type(target) is not int or target not in bot.testers or permission is not True or not invite_allowed(bot.db,target):
         raise PermissionError('Only consenting pilot testers')
     if not isinstance(source,str) or not source.strip() or len(source)>100 or direction not in (*DIRECTIONS.values(),'general'):
         raise ValueError('Invalid source or direction')
@@ -81,7 +82,7 @@ def mark(bot, actor, iid, version, action):
 
 
 def redeem(bot, uid, code):
-    if uid not in bot.testers or contact_blocked(bot.db,uid) or not re.fullmatch(r'i_[A-Za-z0-9_-]{24}',code):
+    if uid not in bot.testers or not invite_allowed(bot.db,uid) or not re.fullmatch(r'i_[A-Za-z0-9_-]{24}',code):
         return False
     row=bot.db.execute('SELECT id,target_id,state,source FROM invitations WHERE code=?',(code,)).fetchone()
     if not row or row[1]!=uid or row[2]=='declined': return False
@@ -113,7 +114,7 @@ def registry(bot, actor):
         counts[state]+=1
         counts['sent_recorded']+=int(sent is not None)
         if len(records)>=500: continue
-        link=f'https://t.me/{username}?start={code}' if state in ('prepared','sent') and not contact_blocked(bot.db,target) else None
+        link=f'https://t.me/{username}?start={code}' if state in ('prepared','sent') and invite_allowed(bot.db,target) else None
         records.append(dict(id=iid,target_id=target,source=source,direction=direction,state=state,version=version,
           sent_at=sent,joined_at=joined,url=link,draft=(INVITE+'\n'+link) if link else None))
     return {'invitations':records,'counts':counts,'intro':INTRO,'limit':500}

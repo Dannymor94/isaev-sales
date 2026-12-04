@@ -12,6 +12,7 @@ from sales import today, set_next_action, classify_general
 import first_touch
 import commerce
 import stable
+import prospects
 
 
 class CRMAuthError(PermissionError):
@@ -114,6 +115,10 @@ def dispatch(bot, token, data):
     actor=authenticate(data.get('init_data'),token,bot.admins)
     op=data.get('op')
     if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'),data.get('deal_id'))
+    if op=='prospects':return prospects.registry(bot,actor,data.get('search',''),data.get('offset',0))
+    if op=='prospect_create':return prospects.create(bot,actor,data)
+    if op=='prospect_event':return prospects.update(bot,actor,data)
+    if op=='prospect_invite':return prospects.invite(bot,actor,data)
     if op=='contact_stop':
         result=stable.stop_contact(bot,actor,data.get('client_id'),data.get('profile_version'))
         refresh_card(bot,data['client_id']);return result
