@@ -39,6 +39,7 @@ class ContactRecoveryTests(unittest.TestCase):
         self.assertTrue(contact_blocked(self.db,2))
         self.msg(6,2,'/resume')
         self.assertFalse(contact_blocked(self.db,2))
+        self.assertEqual(self.rpc('reply_queue')['total'],0)
         self.msg(7,1,'/send hello',t)
         self.assertTrue(any(k['chat_id']==2 and k.get('text')=='hello' for _,k in self.calls))
     def test_operator_refusal_permissions(self):
@@ -69,3 +70,24 @@ class ContactRecoveryTests(unittest.TestCase):
             self.db.execute("UPDATE client_topics SET state='unknown',thread_id=NULL,card_state='pending'")
             self.db.execute("UPDATE outbox SET state='unknown',result_id=NULL WHERE method='createForumTopic'")
         with self.assertRaises(ValueError):self.rpc('topic_recover',client_id=2)
+
+    def test_card_recovery_and_diagnostics(self):
+        self.msg(1,2,'Hi')
+        mid=self.db.execute('SELECT message_id FROM topic_cards').fetchone()[0]
+        with self.db:
+            self.db.execute('DELETE FROM topic_cards')
+            self.db.execute("UPDATE client_topics SET card_state='unknown'")
+        self.calls.clear()
+        with self.assertRaises(PermissionError):self.rpc('diagnostics',actor=4)
+        self.assertEqual(self.rpc('diagnostics')['unknown_cards'],1)
+        self.assertEqual(self.rpc('card_recover',client_id=2)['message_id'],mid)
+        self.assertEqual(self.calls,[])
+        self.assertEqual(self.rpc('diagnostics')['card_recoveries'],1)
+        with self.assertRaises(ValueError):self.rpc('card_recover',client_id=2)
+    def test_refusal_terminates_prepared_invitation(self):
+        self.rpc('invite_prepare',target_id=2,source='test',direction='tours',permission=True)
+        self.msg(1,2,'/stop')
+        self.msg(2,2,'/resume')
+        inv=self.rpc('invitations')['invitations'][0]
+        self.assertEqual(inv['state'],'declined')
+        self.assertIsNone(inv['url'])

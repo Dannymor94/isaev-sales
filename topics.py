@@ -244,3 +244,34 @@ def recover_confirmed_topic(bot,actor,uid):
         if cur.rowcount!=1:raise ValueError('Stale topic')
         db.execute('INSERT INTO topic_recovery_events(client_id,chat_id,thread_id,actor_id,evidence_update) VALUES (?,?,?,?,?)',(uid,chat,thread,actor,update))
     return {'ok':True,'thread_id':thread}
+
+
+def recover_confirmed_card(bot,actor,uid):
+    """Adopt only the exact confirmed card immediately following topic creation."""
+    if actor not in bot.admins or actor not in bot.supervisors or not bot.forum or type(uid) is not int or uid not in bot.testers:
+        raise PermissionError('Supervisor required')
+    db,chat=bot.db,bot.admin_chat
+    with db:
+        row=db.execute("SELECT thread_id,state,card_state FROM client_topics WHERE chat_id=? AND client_id=?",(chat,uid)).fetchone()
+        if not row or row[1:]!=('ready','unknown') or not row[0] or row[0]<=1:
+            raise ValueError('No recoverable card')
+        thread=row[0]
+        evidence=db.execute("""SELECT c.update_id,s.result_id FROM outbox c
+            JOIN update_context u ON u.update_id=c.update_id
+            JOIN outbox s ON s.update_id=c.update_id AND s.seq=c.seq+1
+            WHERE u.client_id=? AND u.direction='in' AND u.source_chat=?
+            AND c.method='createForumTopic' AND c.state='confirmed' AND c.target=? AND c.result_id=?
+            AND s.method='sendMessage' AND s.state='confirmed' AND s.target=? AND s.result_id>0""",
+            (uid,uid,chat,thread,chat)).fetchall()
+        if len(evidence)!=1:raise ValueError('No unique confirmed card evidence')
+        update,mid=evidence[0]
+        if db.execute('SELECT 1 FROM topic_cards WHERE chat_id=? AND (client_id=? OR message_id=?)',(chat,uid,mid)).fetchone():
+            raise ValueError('Card already mapped')
+        routes=db.execute('SELECT thread_id,client_id FROM scoped_routes WHERE chat_id=? AND message_id=?',(chat,mid)).fetchall()
+        if routes and routes!=[(thread,uid)]:raise ValueError('Conflicting routes')
+        remember_route(db,chat,thread,mid,uid)
+        db.execute('INSERT INTO topic_cards(chat_id,client_id,message_id) VALUES (?,?,?)',(chat,uid,mid))
+        cur=db.execute("UPDATE client_topics SET card_state='confirmed' WHERE chat_id=? AND client_id=? AND thread_id=? AND state='ready' AND card_state='unknown'",(chat,uid,thread))
+        if cur.rowcount!=1:raise ValueError('Stale card state')
+        db.execute('INSERT INTO card_recovery_events(client_id,chat_id,thread_id,message_id,actor_id,evidence_update) VALUES (?,?,?,?,?,?)',(uid,chat,thread,mid,actor,update))
+    return {'ok':True,'message_id':mid}

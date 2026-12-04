@@ -9,6 +9,7 @@ def migrate_stable(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS contact_restrictions(client_id INTEGER PRIMARY KEY, blocked INTEGER NOT NULL CHECK(blocked IN (0,1)), actor_id INTEGER NOT NULL, changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS contact_restriction_events(id INTEGER PRIMARY KEY,client_id INTEGER NOT NULL,blocked INTEGER NOT NULL,actor_id INTEGER NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS card_recovery_events(id INTEGER PRIMARY KEY,client_id INTEGER NOT NULL,chat_id INTEGER NOT NULL,thread_id INTEGER NOT NULL,message_id INTEGER NOT NULL,actor_id INTEGER NOT NULL,evidence_update INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS topic_recovery_events(id INTEGER PRIMARY KEY,client_id INTEGER NOT NULL,chat_id INTEGER NOT NULL,thread_id INTEGER NOT NULL,actor_id INTEGER NOT NULL,evidence_update INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS followup_drafts(
       deal_id INTEGER PRIMARY KEY REFERENCES deals(id), text TEXT NOT NULL, due_at TEXT NOT NULL,
@@ -60,6 +61,14 @@ def set_contact(db,client,actor,blocked,reason):
       ON CONFLICT(client_id) DO UPDATE SET blocked=excluded.blocked,actor_id=excluded.actor_id,changed_at=CURRENT_TIMESTAMP""",(client,int(blocked),actor))
     db.execute('INSERT INTO contact_restriction_events(client_id,blocked,actor_id,reason) VALUES (?,?,?,?)',(client,int(blocked),actor,reason))
     if blocked:
+        # A refusal terminates old contact work, even after a later explicit resume.
+        waiting=db.execute('SELECT update_id FROM reply_queue WHERE client_id=?',(client,)).fetchone()
+        if waiting:
+            db.execute("INSERT OR IGNORE INTO reply_reviews(update_id,client_id,actor_id,note) VALUES (?,?,?,'Контакт прекращён по просьбе клиента')",(waiting[0],client,actor))
+            db.execute('DELETE FROM reply_queue WHERE client_id=?',(client,))
+        for iid, in db.execute("SELECT id FROM invitations WHERE target_id=? AND state IN ('prepared','sent')",(client,)).fetchall():
+            db.execute("UPDATE invitations SET state='declined',version=version+1 WHERE id=?",(iid,))
+            db.execute("INSERT INTO invitation_events(invitation_id,state,actor_id) VALUES (?,'declined',?)",(iid,actor))
         for deal,due in db.execute('SELECT f.deal_id,f.due_at FROM followup_drafts f JOIN deals d ON d.id=f.deal_id WHERE d.client_id=?',(client,)).fetchall():
             db.execute("INSERT INTO followup_events(deal_id,actor_id,kind,due_at) VALUES (?,?,'cancelled',?)",(deal,actor,due))
             db.execute('DELETE FROM followup_drafts WHERE deal_id=?',(deal,))
@@ -258,3 +267,24 @@ def staff_reminder_tick(bot, now=None):
             with bot.db:bot.db.execute("UPDATE staff_reminders SET state='confirmed' WHERE actor_id=? AND business_date=?",(actor,day))
         return True
     return False
+
+
+def diagnostics(bot,actor):
+    if actor not in bot.admins or actor not in bot.supervisors:
+        raise PermissionError('Supervisor required')
+    db=bot.db
+    unknown_topics=unknown_cards=0
+    for uid,state,card in db.execute('SELECT client_id,state,card_state FROM client_topics WHERE chat_id=?',(bot.admin_chat,)):
+        if uid not in bot.testers:continue
+        unknown_topics+=int(state=='unknown')
+        unknown_cards+=int(state=='ready' and card=='unknown')
+    return {
+        'unknown_updates':incidents(bot,actor)['total'],
+        'unknown_topics':unknown_topics,'unknown_cards':unknown_cards,
+        'waiting':queue(bot,actor)['total'],
+        'staff_reminder_unknown':sum(1 for (uid,) in db.execute("SELECT actor_id FROM staff_reminders WHERE state='unknown'") if uid in bot.admins),
+        'reminders_enabled':bool(getattr(bot,'reminders_enabled',False)),
+        'topic_recoveries':db.execute('SELECT COUNT(*) FROM topic_recovery_events').fetchone()[0],
+        'card_recoveries':db.execute('SELECT COUNT(*) FROM card_recovery_events').fetchone()[0],
+        'database_readable':True,
+    }

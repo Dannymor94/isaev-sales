@@ -15,3 +15,9 @@ LLM only for intent classification and draft generation, validated deterministic
 ## V1.0
 Metrics, website integration, MAX then Avito, controlled expansion.
 Release gates: draft PR, CI, backup and verified deployment, live smoke. Production remains V0.6 until approval. No real customers or automatic outreach before explicit operational/privacy approval.
+
+### V0.6.1 second candidate
+- Evidence-only recovery of cards from exact confirmed topic creation + following confirmed card send. Ambiguous cases remain quarantined.
+- Refusal ends old waiting items, invitations and drafts; resume does not revive them.
+- Recoverable CRM error retains visible fields and in-memory followup text/date; all mutation controls lock until explicit refresh. Auth denial clears private data. No automatic replay. Other forms are not stored across refresh.
+- Supervisor diagnostic counters and lightweight local DB readiness on /health. No provider calls; not a full external delivery check.

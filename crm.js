@@ -12,7 +12,9 @@ const boardHint=document.getElementById('board-hint');
 const boardStages=['new','working','offered','awaiting_payment','won','deferred','lost'];
 const allWork=document.getElementById('all-work'), dueWork=document.getElementById('due-work');
 const labels={general:'Общие обращения',tours:'Туры',consultations:'Консультации',books:'Книги',yoga:'Йога',new:'Новый',working:'В работе',offered:'Предложение',awaiting_payment:'Ожидает оплаты',won:'Успешно',lost:'Отказ',deferred:'Отложено'};
-let busy=false, expired=false, dragged=null, queueOnly=false;
+let busy=false, expired=false, stale=false, dragged=null, queueOnly=false;
+const recovery=document.getElementById('draft-recovery');
+let recovered=[];
 const incidentsPage=document.getElementById('incidents');
 const shortStages={new:'Новый',working:'В работе',offered:'Предл.',awaiting_payment:'К оплате',won:'Успешно',deferred:'Отложено',lost:'Отказ'};
 const reauth=document.getElementById('reauth'), reopen=document.getElementById('reopen');
@@ -23,12 +25,12 @@ const firstTouch=document.getElementById('first-touch');
 function el(tag,text,cls){const node=document.createElement(tag); if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
 async function call(op,extra={}){
   const res=await fetch('/crm/api',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({op,init_data:app.initData,...extra})});
-  if(res.status===403){const e=Error('Доступ запрещён.');e.expired=res.headers.get('X-CRM-Auth')==='reopen';if(e.expired)e.message='Сеанс завершён. Откройте CRM заново.';throw e;}
+  if(res.status===403){const e=Error('Доступ запрещён.');e.denied=true;e.expired=res.headers.get('X-CRM-Auth')==='reopen';if(e.expired)e.message='Сеанс завершён. Откройте CRM заново.';throw e;}
   if(res.status===409)throw Error('Данные изменились или операция недопустима. Обновите список.');
   if(!res.ok)throw Error('Не удалось получить подтверждение. Обновите список.');
   return res.json();
 }
-function showReauth(){expired=true;for(const id of pages)document.getElementById(id).hidden=true;reauth.hidden=false;document.querySelector('nav').hidden=true;refresh.hidden=true;window.scrollTo(0,0);}
+function showReauth(){expired=true;stale=false;recovered=[];recovery.replaceChildren();recovery.hidden=true;for(const id of pages)document.getElementById(id).hidden=true;reauth.hidden=false;document.querySelector('nav').hidden=true;refresh.hidden=true;window.scrollTo(0,0);}
 function openTab(next){
   tab=next;
   for(const id of pages)document.getElementById(id).hidden=id!==next;
@@ -37,7 +39,7 @@ function openTab(next){
   window.scrollTo(0,0);
 }
 function show(next,filters={}){
-  if(busy||expired)return;
+  if(busy||expired||stale)return;
   if(next==='deals-page'){
     stage=filters.stage||'all';work=filters.work||'all';direction.value=filters.direction||'all';search.value=filters.search||'';expanded=filters.id??null;exactDeal=filters.exact??null;
   }
@@ -49,7 +51,7 @@ function openDeal(d){
   show('deals-page',{id:d.id,exact:d.id});
 }
 function moveDeal(d,next){
-  if(busy||expired||next===d.stage||['won','lost'].includes(d.stage)||!boardStages.includes(next))return;
+  if(busy||expired||stale||next===d.stage||['won','lost'].includes(d.stage)||!boardStages.includes(next))return;
   if(['won','lost'].includes(next)&&!window.confirm('Закрыть сделку: '+labels[next]+'?'))return;
   run(async()=>{await call('stage',{id:d.id,version:d.version,stage:next});if(stage!=='all')stage=next;await load();});
 }
@@ -65,6 +67,7 @@ function cardFor(d,data){
     names.append(el('h2',d.name));const dirTag=el('span',labels[d.direction]||d.direction,'direction-tag');dirTag.dataset.direction=d.direction;names.append(dirTag);if(d.product_name)names.append(el('p',d.product_name,'sub'));head.append(names,el('span',d.price_rub===null?'—':money(d.price_rub),'amount'));card.append(head);
     // The stage select is the single status control; its border follows the stage.
     if(d.contact_blocked)card.append(el('p','Не связываться · отказ клиента','due'));
+    if(d.card_state==='unknown')card.append(el('p','Карточка требует восстановления','due'));
     if(d.topic_state==='unknown')card.append(el('p','Тема требует восстановления','due'));
     if(d.followup_due)card.append(el('p',(d.followup_ready?'Черновик готов · ':'Черновик · ')+d.followup_due.replace('T',' ')+' МСК',d.followup_ready?'due':'sub'));
     if(d.next_action)card.append(el('p',d.next_action+' · '+d.due_date,d.is_due?'due':'sub'));
@@ -94,6 +97,7 @@ function cardFor(d,data){
       actionButton(body,'Зафиксировать отказ от контакта',()=>{if(window.confirm('Клиент отказался от дальнейших сообщений? Черновики будут отменены.'))run(async()=>{await call('contact_stop',{client_id:d.client_id,profile_version:d.profile_version});await load();});});
     }
     if(data.supervisor&&d.topic_state==='unknown')actionButton(body,'Восстановить подтверждённую тему',()=>run(async()=>{await call('topic_recover',{client_id:d.client_id});await load();}));
+    if(data.supervisor&&d.topic_state==='ready'&&d.card_state==='unknown')actionButton(body,'Восстановить подтверждённую карточку',()=>run(async()=>{await call('card_recover',{client_id:d.client_id});await load();}));
     if(!d.contact_blocked&&(d.followup_due||!['won','lost'].includes(d.stage)))renderFollowup(body,d,data);
     renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
@@ -246,7 +250,8 @@ function renderFollowup(parent,d,data){
   const panel=el('details',undefined,'task');panel.append(el('summary',d.followup_due?'Запланированный черновик':'Запланировать сообщение'));
   panel.append(el('p','Время по Москве. Сообщение не отправляется автоматически.','sub'));
   const time=el('input');time.type='datetime-local';time.setAttribute('aria-label','Дата и время касания');time.value=d.followup_due||data.now_local||'';
-  const text=el('textarea');text.maxLength=3000;text.setAttribute('aria-label','Черновик касания');text.value=d.followup_text||'';
+  const text=el('textarea');text.maxLength=3000;text.setAttribute('aria-label','Черновик касания');text.value=d.followup_text||'';text.dataset.recovery='Касание';text.dataset.deal=String(d.id);text.dataset.original=text.value;
+  time.dataset.recovery='Время касания (МСК)';time.dataset.deal=String(d.id);time.dataset.original=time.value;
   panel.append(time,text);
   if(!closed){
     actionButton(panel,'Вставить шаблон',()=>{if(!text.value.trim()&&catalogData.templates.length)text.value=signedText(catalogData.templates[0].text);});
@@ -360,6 +365,48 @@ async function renderInvites(){
   }
   firstTouch.append(panel);
 }
+function renderDiagnostics(parent,d){
+  const panel=el('details',undefined,'panel');panel.append(el('summary','Состояние системы'));
+  for(const [name,n] of [['Неопределённые операции',d.unknown_updates],['Проблемные темы',d.unknown_topics],['Проблемные карточки',d.unknown_cards],['Ждут ответа',d.waiting],['Неопределённые служебные сводки',d.staff_reminder_unknown],['Восстановлено тем',d.topic_recoveries],['Восстановлено карточек',d.card_recoveries]])
+    panel.append(el('p',name+': '+n,'sub'));
+  panel.append(el('p','База доступна для чтения. Это не проверка доставки Telegram или доступности хостинга.','sub'));
+  panel.append(el('p',d.reminders_enabled?'Сводки разрешены сервером.':'Сводки выключены на сервере.','sub'));
+  parent.append(panel);
+}
+function captureRecovery(){
+  for(const x of document.querySelectorAll('[data-recovery]')){
+    if(x.value===x.dataset.original)continue;
+    const key=x.dataset.deal+':'+x.dataset.recovery;
+    const existing=recovered.find(r=>r.key===key);
+    const record={key,label:'Сделка #'+x.dataset.deal+' · '+x.dataset.recovery,text:x.value};
+    if(existing)Object.assign(existing,record);else recovered.push(record);
+  }
+  renderRecovery();
+}
+function renderRecovery(){
+  recovery.replaceChildren();recovery.hidden=!recovered.length;
+  if(!recovered.length)return;
+  recovery.append(el('h2','Несохранённые данные'),el('p','Текст сохранён только в памяти этого окна. Проверьте актуальную сделку перед повторным сохранением. Ничего не отправлено автоматически.','sub'));
+  for(const item of recovered){
+    const label=el('label',item.label),field=el('textarea');field.readOnly=true;field.value=item.text;label.append(field);recovery.append(label);
+  }
+  const b=actionButton(recovery,'Удалить временные черновики',()=>{recovered=[];renderRecovery();});b.dataset.safe='true';
+}
+function clearPrivate(){
+  for(const id of ['home','dialogs','contact-list','deals','summary','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();
+  count.textContent='';catalogData={products:[],templates:[],preferences:{}};recovered=[];renderRecovery();
+}
+function lockControls(){
+  for(const x of document.querySelectorAll('button,input,select,textarea')){
+    if(x.dataset.safe==='true'){x.disabled=expired||busy;continue;}
+    if(x===refresh){x.disabled=busy||expired;continue;}
+    if(x===reopen){x.disabled=busy;continue;}
+    if(stale&&x.tagName==='TEXTAREA'){x.disabled=false;x.readOnly=true;continue;}
+    x.disabled=busy||expired||stale||x.dataset.closed==='true';
+  }
+  // Old cards cannot launch a drag or initiate mutations while stale.
+  document.querySelectorAll('.deal[draggable=true]').forEach(x=>{if(stale)x.draggable=false;});
+}
 async function load(){
   const requested=tab;
   if(requested==='deals-page'){
@@ -370,15 +417,18 @@ async function load(){
   if(requested==='home'){const due=await call('list',{work:'due'}),queue=await call('reply_queue');renderHome(data,due,queue,data.supervisor?await call('incidents'):null);}
   else if(requested==='dialogs')renderClients(data,true,await call('reply_queue'));
   else if(requested==='contacts'){renderClients(data,false);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();}
-  else if(requested==='more'){incidentsPage.replaceChildren();incidentsPage.hidden=true;if(data.supervisor)renderIncidents(await call('incidents'));catalogData=await call('catalog');renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});}
+  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(diag)renderDiagnostics(catalog,diag);}
 }
-async function run(action){
-  if(busy||expired)return;
-  busy=true;status.textContent='Загрузка…';
-  for(const x of document.querySelectorAll('button,input,select'))x.disabled=true;
-  try{await action();status.textContent='';}
-  catch(e){for(const id of ['home','dialogs','contact-list','deals','summary','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();count.textContent='';status.textContent=e.message||'Ошибка';if(e.expired)showReauth();}
-  finally{busy=false;for(const x of document.querySelectorAll('button,input,select'))x.disabled=(expired&&x!==reopen)||x.dataset.closed==='true';}
+async function run(action,{refreshOnly=false}={}){
+  if(busy||expired||(stale&&!refreshOnly))return;
+  busy=true;status.textContent='Загрузка…';lockControls();
+  try{await action();stale=false;status.textContent='';}
+  catch(e){
+    if(e.expired||e.denied){clearPrivate();if(e.expired)showReauth();else stale=true;}
+    else{captureRecovery();stale=true;}
+    status.textContent=(e.message||'Ошибка')+(expired?'':' Обновите данные перед дальнейшими действиями.');
+  }
+  finally{busy=false;lockControls();}
 }
 if(!app?.initData){status.textContent='Откройте CRM командой /crm в личном чате с ботом.';for(const x of document.querySelectorAll('button,input,select'))x.disabled=true;}
 else{
@@ -390,7 +440,7 @@ else{
  resetFilters.addEventListener('click',()=>{stage='all';work='all';direction.value='all';search.value='';expanded=null;exactDeal=null;filterBox.open=false;run(load);});
  allWork.addEventListener('click',()=>{work='all';stage='all';run(load);});dueWork.addEventListener('click',()=>{work='today';stage='all';run(load);});
  direction.addEventListener('change',()=>{stage='all';run(load);});stageFilter.addEventListener('change',()=>{stage=stageFilter.value;run(load);});
- search.addEventListener('change',()=>{stage='all';run(load);});refresh.addEventListener('click',()=>run(load));
+ search.addEventListener('change',()=>{stage='all';run(load);});refresh.addEventListener('click',()=>run(load,{refreshOnly:true}));
  const requestedDeal=new URLSearchParams(location.search).get('deal');
  if(requestedDeal&&/^[1-9][0-9]{0,15}$/.test(requestedDeal)&&Number.isSafeInteger(Number(requestedDeal))){view='list';show('deals-page',{id:Number(requestedDeal),exact:Number(requestedDeal)});}else run(load);
 }

@@ -7,7 +7,7 @@ import json
 import time
 from urllib.parse import parse_qsl
 from core import DIRECTIONS, DEAL_DIRECTIONS, STAGES, change_stage
-from topics import claim, refresh_deal_card, refresh_card, recover_confirmed_topic
+from topics import claim, refresh_deal_card, refresh_card, recover_confirmed_topic, recover_confirmed_card
 from sales import today, set_next_action, classify_general
 import first_touch
 import commerce
@@ -70,7 +70,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
     records=[]
     counts={s:0 for s in STAGES}
     total=0
-    rows=bot.db.execute("""SELECT d.id,d.client_id,d.direction,d.product_key,d.stage,d.version,d.owner_id,p.display_name,p.username,p.owner_id,t.thread_id,p.version,a.action,a.due_date,terms.product_name,terms.price_rub,COALESCE(pay.paid,0),fd.text,fd.due_at,COALESCE(cr.blocked,0),t.state
+    rows=bot.db.execute("""SELECT d.id,d.client_id,d.direction,d.product_key,d.stage,d.version,d.owner_id,p.display_name,p.username,p.owner_id,t.thread_id,p.version,a.action,a.due_date,terms.product_name,terms.price_rub,COALESCE(pay.paid,0),fd.text,fd.due_at,COALESCE(cr.blocked,0),t.state,t.card_state
       FROM deals d JOIN profiles p ON p.client_id=d.client_id
       LEFT JOIN client_topics t ON t.client_id=d.client_id AND t.chat_id=?
       LEFT JOIN contact_restrictions cr ON cr.client_id=d.client_id
@@ -79,7 +79,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
       LEFT JOIN followup_drafts fd ON fd.deal_id=d.id
       LEFT JOIN (SELECT deal_id,SUM(amount_rub) AS paid FROM payment_entries GROUP BY deal_id) pay ON pay.deal_id=d.id
       WHERE (?='all' OR d.direction=?) AND (? IS NULL OR d.id=?) ORDER BY d.id DESC""",(bot.admin_chat,direction,direction,deal_id,deal_id))
-    for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid,draft,draft_due,blocked,topic_state in rows:
+    for deal,client,direction,product,current,version,owner,name,username,client_owner,thread,profile_version,action,due,product_name,price,paid,draft,draft_due,blocked,topic_state,card_state in rows:
         if client not in bot.testers: continue
         if actor not in bot.supervisors and (owner!=actor or client_owner!=actor): continue
         haystack=f'{name} @{username} {client} {deal} {product_name or product}'.casefold()
@@ -105,7 +105,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
         link=None
         if bot.forum and topic_state=='ready' and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
-        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid,followup_text=draft or '',followup_due=draft_due or '',followup_ready=draft_ready,contact_blocked=bool(blocked),topic_state=topic_state))
+        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid,followup_text=draft or '',followup_due=draft_due or '',followup_ready=draft_ready,contact_blocked=bool(blocked),topic_state=topic_state,card_state=card_state))
     return {'deals':records,'limit':500,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'followup_due_count':followup_due_count,'now_local':now_local,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor}
 
 
@@ -118,6 +118,8 @@ def dispatch(bot, token, data):
         result=stable.stop_contact(bot,actor,data.get('client_id'),data.get('profile_version'))
         refresh_card(bot,data['client_id']);return result
     if op=='topic_recover':return recover_confirmed_topic(bot,actor,data.get('client_id'))
+    if op=='card_recover':return recover_confirmed_card(bot,actor,data.get('client_id'))
+    if op=='diagnostics':return stable.diagnostics(bot,actor)
     if op=='reply_queue': return stable.queue(bot,actor)
     if op=='reply_review': return stable.review_reply(bot,actor,data.get('client_id'),data.get('update_id'),data.get('note'))
     if op=='incidents': return stable.incidents(bot,actor)
