@@ -1,0 +1,291 @@
+{
+  "schema": 1,
+  "id": "kizinka_manual",
+  "version": 1,
+  "initial": "new",
+  "states": [
+    "new",
+    "introduced",
+    "interested",
+    "program",
+    "invited",
+    "questions",
+    "deferred",
+    "ready",
+    "stopped"
+  ],
+  "terminal": [
+    "stopped"
+  ],
+  "events": [
+    "begin",
+    "interested",
+    "program_requested",
+    "invite_requested",
+    "question",
+    "later",
+    "ready",
+    "declined",
+    "unclear"
+  ],
+  "edges": [
+    {
+      "source": "new",
+      "event": "begin",
+      "target": "introduced",
+      "template": "first"
+    },
+    {
+      "source": "introduced",
+      "event": "interested",
+      "target": "interested",
+      "template": "interest"
+    },
+    {
+      "source": "introduced",
+      "event": "program_requested",
+      "target": "program",
+      "template": "site"
+    },
+    {
+      "source": "introduced",
+      "event": "invite_requested",
+      "target": "invited",
+      "template": "bot"
+    },
+    {
+      "source": "introduced",
+      "event": "question",
+      "target": "questions",
+      "template": "details"
+    },
+    {
+      "source": "introduced",
+      "event": "later",
+      "target": "deferred",
+      "template": "later"
+    },
+    {
+      "source": "introduced",
+      "event": "ready",
+      "target": "ready",
+      "template": "book"
+    },
+    {
+      "source": "interested",
+      "event": "interested",
+      "target": "interested",
+      "template": "interest"
+    },
+    {
+      "source": "interested",
+      "event": "program_requested",
+      "target": "program",
+      "template": "site"
+    },
+    {
+      "source": "interested",
+      "event": "invite_requested",
+      "target": "invited",
+      "template": "bot"
+    },
+    {
+      "source": "interested",
+      "event": "question",
+      "target": "questions",
+      "template": "details"
+    },
+    {
+      "source": "interested",
+      "event": "later",
+      "target": "deferred",
+      "template": "later"
+    },
+    {
+      "source": "interested",
+      "event": "ready",
+      "target": "ready",
+      "template": "book"
+    },
+    {
+      "source": "program",
+      "event": "interested",
+      "target": "interested",
+      "template": "interest"
+    },
+    {
+      "source": "program",
+      "event": "program_requested",
+      "target": "program",
+      "template": "site"
+    },
+    {
+      "source": "program",
+      "event": "invite_requested",
+      "target": "invited",
+      "template": "bot"
+    },
+    {
+      "source": "program",
+      "event": "question",
+      "target": "questions",
+      "template": "details"
+    },
+    {
+      "source": "program",
+      "event": "later",
+      "target": "deferred",
+      "template": "later"
+    },
+    {
+      "source": "program",
+      "event": "ready",
+      "target": "ready",
+      "template": "book"
+    },
+    {
+      "source": "invited",
+      "event": "interested",
+      "target": "interested",
+      "template": "interest"
+    },
+    {
+      "source": "invited",
+      "event": "program_requested",
+      "target": "program",
+      "template": "site"
+    },
+    {
+      "source": "invited",
+      "event": "invite_requested",
+      "target": "invited",
+      "template": "bot"
+    },
+    {
+      "source": "invited",
+      "event": "question",
+      "target": "questions",
+      "template": "details"
+    },
+    {
+      "source": "invited",
+      "event": "later",
+      "target": "deferred",
+      "template": "later"
+    },
+    {
+      "source": "invited",
+      "event": "ready",
+      "target": "ready",
+      "template": "book"
+    },
+    {
+      "source": "questions",
+      "event": "interested",
+      "target": "interested",
+      "template": "interest"
+    },
+    {
+      "source": "questions",
+      "event": "program_requested",
+      "target": "program",
+      "template": "site"
+    },
+    {
+      "source": "questions",
+      "event": "invite_requested",
+      "target": "invited",
+      "template": "bot"
+    },
+    {
+      "source": "questions",
+      "event": "question",
+      "target": "questions",
+      "template": "details"
+    },
+    {
+      "source": "questions",
+      "event": "later",
+      "target": "deferred",
+      "template": "later"
+    },
+    {
+      "source": "questions",
+      "event": "ready",
+      "target": "ready",
+      "template": "book"
+    },
+    {
+      "source": "deferred",
+      "event": "interested",
+      "target": "interested",
+      "template": "interest"
+    },
+    {
+      "source": "deferred",
+      "event": "program_requested",
+      "target": "program",
+      "template": "site"
+    },
+    {
+      "source": "deferred",
+      "event": "invite_requested",
+      "target": "invited",
+      "template": "bot"
+    },
+    {
+      "source": "deferred",
+      "event": "question",
+      "target": "questions",
+      "template": "details"
+    },
+    {
+      "source": "deferred",
+      "event": "later",
+      "target": "deferred",
+      "template": "later"
+    },
+    {
+      "source": "deferred",
+      "event": "ready",
+      "target": "ready",
+      "template": "book"
+    },
+    {
+      "source": "ready",
+      "event": "interested",
+      "target": "interested",
+      "template": "interest"
+    },
+    {
+      "source": "ready",
+      "event": "program_requested",
+      "target": "program",
+      "template": "site"
+    },
+    {
+      "source": "ready",
+      "event": "invite_requested",
+      "target": "invited",
+      "template": "bot"
+    },
+    {
+      "source": "ready",
+      "event": "question",
+      "target": "questions",
+      "template": "details"
+    },
+    {
+      "source": "ready",
+      "event": "later",
+      "target": "deferred",
+      "template": "later"
+    },
+    {
+      "source": "ready",
+      "event": "ready",
+      "target": "ready",
+      "template": "book"
+    }
+  ]
+}
