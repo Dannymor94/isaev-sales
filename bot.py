@@ -49,6 +49,9 @@ class Bot:
         migrate_workspace(db)
         migrate_templates(db)
         migrate_corrections(db)
+        from scenario_store import migrate_scenarios
+        migrate_scenarios(db)
+        self.scenarios_enabled=False
         recover_interrupted(db)
         self.forum=forum
         self.supervisors=supervisor_ids(admins,supervisors)

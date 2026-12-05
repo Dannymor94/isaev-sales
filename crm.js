@@ -122,6 +122,7 @@ function cardFor(d,data){
     if(data.supervisor&&d.topic_state==='unknown')actionButton(body,'Восстановить подтверждённую тему',()=>run(async()=>{await call('topic_recover',{client_id:d.client_id});await load();}));
     if(data.supervisor&&d.topic_state==='ready'&&d.card_state==='unknown')actionButton(body,'Восстановить подтверждённую карточку',()=>run(async()=>{await call('card_recover',{client_id:d.client_id});await load();}));
     if(!d.contact_blocked&&(d.followup_due||!['won','lost'].includes(d.stage)))renderFollowup(body,d,data);
+    if(data.scenarios_enabled&&d.direction==='tours')renderScenario(body,d);
     renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
     if(closed&&data.supervisor){
@@ -273,6 +274,73 @@ function integer(input){return input.value.trim()===''?NaN:Number(input.value);}
 function signedText(text){
   const signature=catalogData.preferences?.signature;
   return signature?text+'\n\n'+signature:text;
+}
+const scenarioStates={new:'Новый контакт',introduced:'Знакомство',interested:'Есть интерес',program:'Программа',invited:'Приглашение в бот',questions:'Вопросы',deferred:'Нужно время',ready:'Готовность к участию',stopped:'Контакт прекращён'};
+const scenarioEvents={begin:'Начать знакомство',interested:'Есть интерес',program_requested:'Просит программу',invite_requested:'Просит приглашение в бот',question:'Вопрос об условиях',later:'Нужно время',ready:'Готов участвовать',declined:'Отказ от общения',unclear:'Неоднозначный ответ'};
+const scenarioReasons={refusal_or_terminal:'Контакт прекращён',unresolved_delivery:'Сначала проверьте предыдущую отправку',unresolved_inbound:'Сначала проверьте входящее сообщение',closed_deal:'Сделка закрыта',consent_required:'Нет подтверждённого согласия',unclear_intent:'Нужно решение менеджера',no_transition:'Нет допустимого перехода',manager_confirmation_required:'Решение требует подтверждения'};
+function renderScenario(parent,d){
+  const panel=el('details',undefined,'task');panel.append(el('summary','Помощник · Кизинка'));
+  const content=el('div');panel.append(content);parent.append(panel);
+  const eventLabel=x=>scenarioEvents[x]||x;
+  const stateLabel=x=>scenarioStates[x]||x;
+  function showHistory(target,history){
+    for(const item of history.items)target.append(el('p',item.created_at+' UTC · '+eventLabel(item.event)+' · '+stateLabel(item.target)+' · '+({draft:'Решение',review:'Проверка',stop:'Стоп'}[item.action]||item.action),'sub'));
+    if(history.next_before){const next=actionButton(target,'Ещё решения',()=>run(async()=>{const page=await call('scenario_history',{id:d.id,before:history.next_before});next.remove();showHistory(target,page);}));}
+  }
+  async function fetchPanel(){
+    const s=await call('scenario_status',{id:d.id});
+    content.replaceChildren();
+    content.append(el('p','Сценарий фиксирует решения. Сообщения отправляются только вручную.','sub'));
+    if(!s.instance){
+      if(s.can_seed)actionButton(content,'Подготовить сценарий Кизинки',()=>run(async()=>{await call('scenario_seed');await fetchPanel();}));
+      if(s.can_attach)actionButton(content,'Подключить сценарий Кизинки',()=>{if(window.confirm('Подключить сценарий Кизинки к этой сделке?'))run(async()=>{await call('scenario_attach',{id:d.id,version:s.deal_version,graph_digest:s.latest.digest});await fetchPanel();});});
+      if(!s.can_attach)content.append(el('p',s.blocked?'Контакт запрещён.':s.permission!=='granted'?'Требуется подтверждённое согласие в разделе «Потенциальные клиенты».':s.closed?'Сделка закрыта.':s.unresolved?'Требуется сверка доставки.':'Нет опубликованного сценария.','sub'));
+      return;
+    }
+    content.append(el('p','Состояние: '+stateLabel(s.instance.state)+' · версия графа '+s.instance.graph_version,'due'));
+    const event=el('select');event.setAttribute('aria-label','Событие сценария');
+    for(const [key,name] of Object.entries(scenarioEvents)){const o=el('option',name);o.value=key;event.append(o);}
+    if(s.instance.state!=='new')event.value='question';
+    const source=el('select');source.setAttribute('aria-label','Источник события сценария');
+    const manual=el('option','Ручная фиксация менеджером');manual.value='';source.append(manual);
+    if(s.source_update!==null){const o=el('option','Последнее входящее #'+s.source_update);o.value=String(s.source_update);source.append(o);source.value=o.value;}
+    const recommendation=el('div');event.addEventListener('change',()=>recommendation.replaceChildren());source.addEventListener('change',()=>recommendation.replaceChildren());
+    content.append(event,source);
+    actionButton(content,'Рассчитать рекомендацию',()=>run(async()=>{
+      recommendation.replaceChildren();
+      const p=await call('scenario_preview',{id:d.id,event:event.value,source_update:source.value?Number(source.value):null});
+      const v=p.proposal;
+      recommendation.append(el('p',scenarioReasons[v.reason]||v.reason,'due'),el('p',stateLabel(v.source)+' → '+stateLabel(v.target),'sub'));
+      if(p.draft)recommendation.append(el('p',p.draft.guide,'sub'),el('p','Текст будет доступен после подтверждения решения.','sub'));
+      const key=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      actionButton(recommendation,v.action==='stop'?'Подтвердить прекращение контакта':'Зафиксировать решение',()=>{
+        if(v.action==='stop'&&!window.confirm('Зафиксировать прекращение контакта? При явном отказе общение будет заблокировано для всего клиента.'))return;
+        run(async()=>{
+          const r=await call('scenario_approve',{id:d.id,event:v.event,source_update:p.source_update,request_id:key,fingerprint:p.fingerprint});
+          await fetchPanel();
+          // Replay never exposes a reusable draft; explicit new decision required.
+          if(r.action==='draft'&&!r.replayed&&p.draft){
+            const after=el('div',undefined,'panel');after.append(el('p','Решение сохранено. Сообщение НЕ отправлено.','due'));
+            const draft=el('textarea');draft.value=p.draft.text;draft.setAttribute('aria-label','Черновик сценария');after.append(draft);
+            after.append(el('p','Проверьте актуальность условий и согласие клиента перед ручной отправкой. При новом сообщении обновите рекомендацию.','sub'));
+            actionButton(after,'Копировать черновик сценария',async()=>{
+              if(stale||busy||expired)return;
+              if(/\[(актуальная|персональная) ссылка/.test(draft.value)){status.textContent='Сначала вставьте проверенную ссылку.';return;}
+              // No transport call. Recheck current server state before making text convenient to copy.
+              let allowed=false;
+              await run(async()=>{const fresh=await call('scenario_status',{id:d.id});allowed=Boolean(fresh.instance&&fresh.instance.version===r.version&&!fresh.blocked&&!fresh.closed&&!fresh.unresolved&&!fresh.inbound_pending&&fresh.permission==='granted'&&JSON.stringify(fresh.latest_inbound)===JSON.stringify(p.latest_inbound));if(!allowed)after.remove();});
+              if(!allowed){if(!stale&&!expired)status.textContent='Состояние изменилось. Рассчитайте рекомендацию заново.';return;}
+              try{await navigator.clipboard.writeText(draft.value);status.textContent='Черновик скопирован. Отправьте вручную.';}catch{draft.focus();draft.select();status.textContent='Скопируйте выделенный текст.';}
+            });
+            content.append(after);
+          }
+        });
+      });
+    }));
+    content.append(recommendation);
+    const journal=el('details');journal.append(el('summary','История решений'));showHistory(journal,s.history);content.append(journal);
+  }
+  panel.addEventListener('toggle',()=>{if(panel.open&&!content.childElementCount&&!busy&&!stale&&!expired)run(fetchPanel);});
 }
 function renderFollowup(parent,d,data){
   const closed=['won','lost'].includes(d.stage);

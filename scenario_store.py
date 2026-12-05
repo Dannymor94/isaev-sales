@@ -150,6 +150,8 @@ def snapshot(bot,actor,deal,event,source_update=None):
         if db.execute("SELECT 1 FROM scenario_transitions WHERE deal_id=? AND source_update=? AND action!='review'",(deal,source_update)).fetchone():raise ValueError('Source already processed')
     ctx=Context(permission,blocked,unresolved,row[1] in ('won','lost'))
     result=asdict(propose(graph,instance[2],event,ctx))
+    if latest and latest[1]!='done' and result['action']=='draft':
+        result.update(target=instance[2],action='review',template=None,reason='unresolved_inbound')
     envelope=dict(deal_id=deal,actor_id=actor,instance_version=instance[3],deal_version=row[2],profile_version=row[3],
                   refusal_epoch=epoch,latest_inbound=latest,source_update=source_update,context=asdict(ctx),proposal=result)
     return dict(**envelope,fingerprint=digest(envelope))
@@ -190,3 +192,60 @@ def history(bot,actor,deal,before=None):
       FROM scenario_transitions WHERE deal_id=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 31""",(deal,before,before)).fetchall()
     keys=('id','actor_id','source','event','target','action','template','reason','source_update','from_version','to_version','created_at')
     return dict(items=[dict(zip(keys,r)) for r in rows[:30]],next_before=rows[29][0] if len(rows)>30 else None)
+
+
+def seed_default(bot,actor):
+    """Explicit supervisor action, atomic and idempotent. Never overwrite an edited graph."""
+    from pathlib import Path
+    supervisor(bot,actor)
+    spec=json.loads(Path(__file__).with_name('scenarios').joinpath('kizinka_v1.json').read_text())
+    graph=compile_graph(spec)
+    with transaction(bot.db):
+        if not bot.db.execute('SELECT 1 FROM scenario_graphs WHERE graph_id=?',(graph.id,)).fetchone():
+            bot.db.execute("INSERT INTO scenario_graphs(graph_id,version,digest,spec,status,actor_id) VALUES (?,?,?,?,'published',?)",
+                           (graph.id,graph.version,graph.digest,canonical(spec),actor))
+    return {'ok':True}
+
+
+def status(bot,actor,deal):
+    with transaction(bot.db):
+        client,row=scope(bot,actor,deal)
+        db=bot.db
+        instance=db.execute('SELECT client_id,graph_digest,state,version,refusal_epoch FROM scenario_instances WHERE deal_id=?',(deal,)).fetchone()
+        latest=db.execute("SELECT digest,version FROM scenario_graphs WHERE graph_id='kizinka_manual' AND status='published' ORDER BY version DESC LIMIT 1").fetchone()
+        permission=effective_permission(db,client) or 'unknown'
+        blocked=contact_blocked(db,client) or permission=='declined' or bool(instance and refusal_epoch(db,client)>instance[4])
+        unresolved=outbound_unresolved(bot,client)
+        closed=row[1] in ('won','lost')
+        inbound=db.execute("""SELECT c.update_id,i.state FROM update_context c JOIN inbox i ON i.update_id=c.update_id
+          WHERE c.client_id=? AND c.direction='in' ORDER BY i.created_at DESC,c.update_id DESC LIMIT 1""",(client,)).fetchone()
+        if instance and instance[0]!=client:raise ValueError('Scenario identity mismatch')
+        source=None
+        if inbound and inbound[1]=='done' and not db.execute("SELECT 1 FROM scenario_transitions WHERE deal_id=? AND source_update=? AND action!='review'",(deal,inbound[0])).fetchone():
+            source=inbound[0]
+        return dict(instance=dict(state='stopped' if blocked else instance[2],stored_state=instance[2],version=instance[3],graph_digest=instance[1],graph_version=graph_for(db,instance[1]).version) if instance else None,
+                    latest=dict(digest=latest[0],version=latest[1]) if latest else None,
+                    can_attach=bool(not instance and latest and permission=='granted' and not blocked and not unresolved and not closed),
+                    can_seed=bool(actor in bot.supervisors and not db.execute("SELECT 1 FROM scenario_graphs WHERE graph_id='kizinka_manual'").fetchone()),
+                    permission=permission,blocked=blocked,unresolved=unresolved,closed=closed,deal_version=row[2],source_update=source,
+                    latest_inbound=inbound,inbound_pending=bool(inbound and inbound[1]!='done'),history=history(bot,actor,deal) if instance else {'items':[],'next_before':None})
+
+
+def api(bot,actor,op,data):
+    if not getattr(bot,'scenarios_enabled',False):raise PermissionError('Scenario feature disabled')
+    if op=='scenario_seed':return seed_default(bot,actor)
+    deal=data.get('id')
+    if op=='scenario_status':return status(bot,actor,deal)
+    if op=='scenario_attach':return attach(bot,actor,deal,data.get('version'),data.get('graph_digest'))
+    if op=='scenario_history':return history(bot,actor,deal,data.get('before'))
+    if op=='scenario_preview':
+        result=preview(bot,actor,deal,data.get('event'),data.get('source_update'))
+        template=result['proposal']['template']
+        if template:
+            from commerce import KIZINKA_PLAYBOOK
+            key,name,guide,text=next(t for t in KIZINKA_PLAYBOOK if t[0]==template)
+            result['draft']=dict(name=name,guide=guide,text=text)
+        else:result['draft']=None
+        return result
+    if op=='scenario_approve':return approve(bot,actor,deal,data.get('event'),data.get('source_update'),data.get('request_id'),data.get('fingerprint'))
+    raise ValueError('Unknown scenario operation')
