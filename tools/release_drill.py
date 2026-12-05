@@ -228,7 +228,94 @@ def drill_v071():
         print('RELEASE DRILL PASS: exact V0.7.1 -> V0.8 -> restart/restore; V0.7.1 pre-upgrade rollback')
 
 
+V08='555384592cc586d1d1dac13b181bd10f3c3e82b9'
+V08_MODULES=V071_MODULES+('scenario_store.py','scenario_spike.py','scenario_intent.py',
+                         'scenario_analytics.py','scenarios/kizinka_v1.json')
+V08_SEED=V071_SEED.replace("db.close()", """
+from scenario_store import seed_default,status,attach,preview,approve
+seed_default(b,1)
+deal=db.execute('SELECT id FROM deals WHERE client_id=3').fetchone()[0]
+s=status(b,1,deal)
+attach(b,1,deal,s['deal_version'],s['latest']['digest'])
+p=preview(b,1,deal,'begin',2)
+assert approve(b,1,deal,'begin',2,'migration_request_001',p['fingerprint'])['state']=='introduced'
+db.close()
+""")
+
+
+def drill_aud02():
+    from audience import migrate_audience,register_source,preview as link_preview,apply as link_apply
+    from audience_onboarding import migrate_onboarding,preview,apply
+    from audience_evidence import migrate_evidence,register_tour,confirm_participation,record_consent,marketing_status,PURPOSE
+    from scenario_store import status,history
+    def open_bot(db):
+        b=Bot(blocked_api,db,-1001234567890,{1},{2,3,4,5},forum=True,supervisors={1})
+        assert not b.scenarios_enabled
+        assert not getattr(b,'audience_offline_enabled',False)
+        return b
+    def migrate(db):
+        migrate_audience(db);migrate_onboarding(db);migrate_evidence(db)
+    with tempfile.TemporaryDirectory() as d:
+        path=pathlib.Path(d)
+        old=path/'old';old.mkdir()
+        for module in V08_MODULES:
+            dest=old/module;dest.parent.mkdir(parents=True,exist_ok=True)
+            dest.write_bytes(subprocess.check_output(['git','show',V08+':'+module],cwd=ROOT))
+        src=path/'v08.sqlite3'
+        subprocess.run([sys.executable,'-c',V08_SEED,str(src)],cwd=old,check=True)
+        with sqlite3.connect(src) as db:
+            before=all_records(db);checks(db)
+        pre=path/'pre.sqlite3';snapshot(src,pre)
+        digest=hashlib.sha256(pre.read_bytes()).hexdigest()
+        upgraded=path/'aud02.sqlite3';snapshot(pre,upgraded)
+        db=sqlite3.connect(upgraded)
+        bot=open_bot(db)
+        migrate(db);migrate(db)
+        assert all_records(db,before)==before,'V0.8 records changed during migration'
+        deal=db.execute('SELECT id FROM deals WHERE client_id=3').fetchone()[0]
+        assert status(bot,1,deal)['instance']['state']=='introduced'
+        assert len(history(bot,1,deal)['items'])==1
+        bot.audience_offline_enabled=True
+        register_source(bot,1,'tour_a','Synthetic source')
+        raw='target_id,source_id\n3,tour_a\n'
+        p=link_preview(bot,1,raw)
+        assert link_apply(bot,1,raw,'migration_link_001',p['fingerprint'])['added']==1
+        raw='target_id,name,source_id,direction,evidence_ref\n5,Synthetic,tour_a,tours,fixture_01\n'
+        p=preview(bot,1,raw)
+        assert apply(bot,1,raw,'migration_new_0001',p['fingerprint'])['added']==1
+        register_tour(bot,1,'tour_a','Synthetic tour')
+        confirm_participation(bot,1,3,'tour_a','fixture_attendance',True)
+        record_consent(bot,1,3,PURPOSE,'granted',0,'fixture_consent',True)
+        assert marketing_status(bot,1,3)['eligible_for_review']
+        record_consent(bot,1,3,PURPOSE,'revoked',1,'fixture_revoke',True)
+        assert not marketing_status(bot,1,3)['eligible_for_review']
+        after=all_records(db)
+        for t in before:
+            if t not in ('prospects','prospect_events'):
+                assert after[t]==before[t],f'Unexpected V0.8 data mutation: {t}'
+            else:
+                assert all(row in after[t] for row in before[t]),f'Legacy rows lost: {t}'
+        checks(db);db.close()
+        post=path/'post.sqlite3';snapshot(upgraded,post)
+        restored=path/'restored.sqlite3';snapshot(post,restored)
+        with sqlite3.connect(restored) as db:
+            bot=open_bot(db);migrate(db)
+            assert all_records(db)==after,'Restore/restart changed records'
+            bot.audience_offline_enabled=True
+            assert apply(bot,1,raw,'migration_new_0001',p['fingerprint'])['replayed']
+            assert marketing_status(bot,1,3)['decision']=='revoked'
+            assert status(bot,1,deal)['instance']['state']=='introduced'
+            checks(db)
+        assert hashlib.sha256(pre.read_bytes()).hexdigest()==digest
+        rollback=path/'rollback.sqlite3';snapshot(pre,rollback)
+        subprocess.run([sys.executable,'-c',"import sqlite3,sys; from bot import Bot; db=sqlite3.connect(sys.argv[1]); Bot(lambda *a,**k: (_ for _ in ()).throw(AssertionError('network')),db,-1001234567890,{1},{2,3,4},forum=True,supervisors={1}); assert db.execute('SELECT SUM(amount_rub) FROM payment_entries').fetchone()[0]==5000; assert db.execute('PRAGMA integrity_check').fetchone()==('ok',); db.close()",str(rollback)],cwd=old,check=True)
+        with sqlite3.connect(rollback) as db:
+            assert all_records(db)==before
+        print('RELEASE DRILL PASS: exact V0.8 -> AUD-02 offline migration -> restart/restore; V0.8 pre-upgrade rollback')
+
+
 if __name__=='__main__':
     main()
     drill_v06()
     drill_v071()
+    drill_aud02()
