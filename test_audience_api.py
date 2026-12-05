@@ -1,0 +1,89 @@
+"""Actual CRM authorization and offline audience RPC contract."""
+import hashlib
+import hmac
+import json
+import sqlite3
+import time
+import unittest
+from urllib.parse import urlencode
+
+from bot import Bot
+from crm import dispatch
+from prospects import create
+from audience import migrate_audience
+from audience_onboarding import migrate_onboarding
+from audience_evidence import migrate_evidence
+
+TOKEN='synthetic-local-token'
+
+def signed(actor):
+    values={'auth_date':str(int(time.time())),'user':json.dumps({'id':actor})}
+    check='\n'.join(f'{k}={v}' for k,v in sorted(values.items()))
+    key=hmac.digest(b'WebAppData',TOKEN.encode(),'sha256')
+    values['hash']=hmac.new(key,check.encode(),hashlib.sha256).hexdigest()
+    return urlencode(values)
+
+class AudienceApiTests(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.bot=Bot(lambda *a,**k:self.fail('Provider call'),self.db,-1001234567890,{1,4},{2,3},supervisors={1})
+        create(self.bot,1,dict(target_id=2,name='Synthetic',source='Legacy',direction='tours'))
+        migrate_audience(self.db);migrate_onboarding(self.db);migrate_evidence(self.db)
+        self.owner=dispatch(self.bot,TOKEN,{'op':'session_start','init_data':signed(1)})['session']
+        self.operator=dispatch(self.bot,TOKEN,{'op':'session_start','init_data':signed(4)})['session']
+    def call(self,op,session=None,**kw):
+        return dispatch(self.bot,TOKEN,dict(op=op,session=session or self.owner,**kw))
+    def enable(self):
+        self.bot.audience_offline_enabled=True
+        self.call('audience_source_register',source_id='fixture',label='Test source')
+    def test_default_off_and_request_cannot_enable(self):
+        self.assertFalse(self.call('list')['audience_enabled'])
+        with self.assertRaises(PermissionError):
+            self.call('audience_catalog',audience_offline_enabled=True)
+        self.assertFalse(getattr(self.bot,'audience_offline_enabled',False))
+    def test_scope_and_sessions(self):
+        self.enable()
+        self.assertTrue(self.call('list')['audience_enabled'])
+        self.assertFalse(self.call('list',self.operator)['audience_enabled'])
+        for op in ('audience_catalog','audience_source_register','audience_preview','audience_apply'):
+            with self.assertRaises(PermissionError):self.call(op,self.operator)
+            with self.assertRaises(PermissionError):self.call(op,'invalid')
+        self.call('session_end')
+        with self.assertRaises(PermissionError):self.call('audience_catalog')
+    def test_existing_preview_apply_and_replay(self):
+        self.enable()
+        raw='target_id,source_id\n2,fixture\n'
+        p=self.call('audience_preview',mode='existing',csv=raw)
+        self.assertEqual(p['new'],1)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM audience_attribution').fetchone()[0],0)
+        kw=dict(mode='existing',csv=raw,batch_id='fixture_batch_00001',fingerprint=p['fingerprint'])
+        self.assertEqual(self.call('audience_apply',**kw)['added'],1)
+        self.assertTrue(self.call('audience_apply',**kw)['replayed'])
+        row=self.call('audience_catalog',source='fixture')['items'][0]
+        self.assertFalse(row['send_authorized'])
+        self.assertEqual(row['target_id'],2)
+    def test_new_contact_stale_and_atomic(self):
+        self.enable()
+        raw='target_id,name,source_id,direction,evidence_ref\n3,Test person,fixture,tours,fixture_01\n'
+        p=self.call('audience_preview',mode='new',csv=raw)
+        self.assertEqual(p['rows'],1)
+        with self.assertRaises(ValueError):
+            self.call('audience_apply',mode='new',csv=raw.replace('Test person','Changed'),batch_id='fixture_batch_00002',fingerprint=p['fingerprint'])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM prospects WHERE target_id=3').fetchone()[0],0)
+        kw=dict(mode='new',csv=raw,batch_id='fixture_batch_00002',fingerprint=p['fingerprint'])
+        self.assertEqual(self.call('audience_apply',**kw)['added'],1)
+        self.assertTrue(self.call('audience_apply',**kw)['replayed'])
+        row=self.call('audience_catalog',search='Test person')['items'][0]
+        self.assertEqual(row['legacy_permission'],'unknown')
+        self.assertFalse(row['send_authorized'])
+    def test_disable_revokes_all_audience_access(self):
+        self.enable()
+        self.bot.audience_offline_enabled=False
+        self.assertFalse(self.call('list')['audience_enabled'])
+        with self.assertRaises(PermissionError):self.call('audience_catalog')
+        with self.assertRaises(PermissionError):self.call('audience_preview',mode='existing',csv='test')
+    def test_no_send_operation_or_unrecognized_mode(self):
+        self.enable()
+        for op,kw in [('audience_send',{}),('audience_preview',{'mode':'other'}),('audience_apply',{'mode':None})]:
+            with self.assertRaises(ValueError):self.call(op,**kw)
