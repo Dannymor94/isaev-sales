@@ -22,6 +22,8 @@ def digest(value):
 def transaction(db):
     if db.in_transaction:
         raise RuntimeError('Audience requires own transaction')
+    if db.execute('PRAGMA foreign_keys').fetchone() != (1,):
+        raise RuntimeError('Audience requires foreign key enforcement')
     db.execute('BEGIN IMMEDIATE')
     try:
         yield
@@ -54,6 +56,16 @@ def migrate_audience(db):
                 db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{action.lower()}
                     BEFORE {action} ON {table}
                     BEGIN SELECT RAISE(ABORT,'Immutable audience provenance'); END""")
+
+        # SQLite REPLACE can bypass delete triggers when recursive_triggers is off.
+        for table, predicate in (
+            ('audience_sources','source_id=NEW.source_id'),
+            ('audience_batches','batch_id=NEW.batch_id'),
+            ('audience_attribution','target_id=NEW.target_id AND source_id=NEW.source_id'),
+        ):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_replace
+                BEFORE INSERT ON {table} WHEN EXISTS (SELECT 1 FROM {table} WHERE {predicate})
+                BEGIN SELECT RAISE(ABORT,'Immutable audience provenance'); END""")
 
 def guard(bot, actor):
     supervisor(bot, actor)
@@ -153,7 +165,8 @@ def apply(bot, actor, raw, batch_id, fingerprint):
         bot.db.execute('INSERT INTO audience_batches(batch_id,actor_id,payload_digest,added) VALUES (?,?,?,?)',
                        (batch_id,actor,payload,current['new']))
         for target,source in rows:
-            bot.db.execute("""INSERT INTO audience_attribution(target_id,source_id,batch_id,actor_id)
-                VALUES (?,?,?,?) ON CONFLICT(target_id,source_id) DO NOTHING""",
-                (target,source,batch_id,actor))
+            if not bot.db.execute('SELECT 1 FROM audience_attribution WHERE target_id=? AND source_id=?',
+                                  (target,source)).fetchone():
+                bot.db.execute("""INSERT INTO audience_attribution(target_id,source_id,batch_id,actor_id)
+                    VALUES (?,?,?,?)""", (target,source,batch_id,actor))
     return {'added':current['new'],'replayed':False}
