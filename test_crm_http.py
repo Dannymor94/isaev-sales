@@ -89,3 +89,33 @@ class CRMHTTPTests(unittest.TestCase):
     def test_request_constraints(self):
         self.assertEqual(self.request(data={'op':'list'},ctype='text/plain')[0],415)
         self.assertEqual(self.request(data={'padding':'x'*17000})[0],413)
+
+
+    def test_audience_http_large_envelope_is_bounded_and_authorized(self):
+        from audience import migrate_audience
+        from audience_onboarding import migrate_onboarding
+        from audience_evidence import migrate_evidence
+        raw='target_id,name,source_id,direction,evidence_ref\n'+''.join(
+            f'{i},{"Ж"*100},fixture,tours,fixture_{i}\n' for i in range(10,50))
+        self.assertGreater(len(json.dumps({'csv':raw}).encode()),16384)
+        self.assertLess(len(raw.encode()),32768)
+        self.assertEqual(self.rpc('audience_preview',mode='new',csv=raw)[0],403)
+        migrate_audience(self.db)
+        migrate_onboarding(self.db)
+        migrate_evidence(self.db)
+        self.bot.testers.update(range(10,50))
+        self.bot.audience_offline_enabled=True
+        self.assertEqual(self.rpc('audience_source_register',source_id='fixture',label='Test source')[0],200)
+        self.assertEqual(self.rpc('audience_preview',actor=4,mode='new',csv=raw)[0],403)
+        status,headers,body=self.rpc('audience_preview',mode='new',csv=raw)
+        self.assertEqual(status,200)
+        self.assertEqual(headers['Cache-Control'],'no-store')
+        p=json.loads(body)
+        self.assertEqual(p['rows'],40)
+        calls=len(self.calls)
+        status,_,body=self.rpc('audience_apply',mode='new',csv=raw,batch_id='fixture_http_batch_01',fingerprint=p['fingerprint'])
+        self.assertEqual(status,200)
+        self.assertEqual(json.loads(body)['added'],40)
+        self.assertEqual(len(self.calls),calls)
+        self.assertEqual(self.rpc('audience_preview',mode='new',csv='x'*32769)[0],409)
+        self.assertEqual(self.rpc('list',padding='x'*17000)[0],413)
