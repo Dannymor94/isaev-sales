@@ -573,7 +573,7 @@ function renderAudience(data){
   if(data.offset>0)actionButton(pager,'Предыдущие контакты аудитории',()=>{audienceFilter.offset=Math.max(0,data.offset-data.limit);run(load);});
   if(data.offset+data.items.length<data.total)actionButton(pager,'Следующие контакты аудитории',()=>{audienceFilter.offset=data.offset+data.limit;run(load);});
   const reg=el('details',undefined,'task');reg.append(el('summary','Зарегистрировать источник'));
-  const sourceId=field(reg,'Код источника'),sourceLabel=field(reg,'Название источника');sourceId.maxLength=40;sourceLabel.maxLength=120;
+  const sourceId=field(reg,'Код источника'),sourceLabel=field(reg,'Название источника');sourceId.maxLength=48;sourceLabel.maxLength=100;
   actionButton(reg,'Сохранить источник',()=>run(async()=>{await call('audience_source_register',{source_id:sourceId.value,label:sourceLabel.value});await load();}));panel.append(reg);
   const imp=el('details',undefined,'task');imp.append(el('summary','Импорт аудитории · CSV'));
   imp.append(el('p','Только синтетические записи с разрешёнными тестовыми ID. Предпросмотр ничего не записывает.','sub'));
@@ -593,7 +593,7 @@ function renderAudience(data){
     const batch='ui_'+Array.from(random,n=>n.toString(16).padStart(2,'0')).join('');
     prepared={mode:chosen,csv:raw,fingerprint:p.fingerprint,batch_id:batch};
     result.append(el('p','Предпросмотр получен. Проверьте количество записей.','sub'));
-    for(const [key,title] of [['rows','Строк'],['new_contacts','Новых контактов'],['new_links','Новых связей'],['existing_links','Существующих связей'],['added','Будет добавлено'],['existing','Уже существует']]){
+    for(const [key,title] of [['rows','Строк'],['new','Новых связей'],['existing','Уже существует']]){
       if(typeof p[key]==='number')result.append(el('p',title+': '+p[key]));
     }
     const commit=actionButton(result,'Подтвердить импорт',()=>{
