@@ -562,6 +562,103 @@ function renderTemplateEditor(parent,items){
   form(null);for(const item of items)form(item);
   parent.append(panel);
 }
+function renderGraphEditor(parent){
+  const panel=el('details',undefined,'panel');panel.append(el('summary','Конструктор сценариев'));
+  const body=el('div');panel.append(body);parent.append(panel);
+  const stateName=x=>scenarioStates[x]||x;
+  const eventName=x=>scenarioEvents[x]||x;
+  async function fetchEditor(){
+    const data=await call('scenario_graph_editor');body.replaceChildren();
+    body.append(el('p','Кизинка · публикация влияет только на новые подключения. Отказ, согласие и запрет отправки заданы системой и не редактируются.','sub'));
+    if(!data.current){actionButton(body,'Создать базовый граф',()=>run(async()=>{await call('scenario_seed');await fetchEditor();}));return;}
+    const current=data.current;
+    const versions=el('details');versions.append(el('summary','Версии сценария'));
+    for(const v of data.versions)versions.append(el('p','v'+v.version+' · '+(v.status==='published'?'Опубликовано':'Черновик')+' · '+v.digest.slice(0,8),'sub'));
+    body.append(versions);
+    if(current.status==='published'){
+      body.append(el('p','Опубликована версия '+current.version,'due'));
+      actionButton(body,'Создать следующую версию',()=>run(async()=>{
+        const spec=JSON.parse(JSON.stringify(current.spec));spec.version++;
+        await call('scenario_graph_save',{spec,revision:null});await fetchEditor();
+      }));return;
+    }
+    const spec=JSON.parse(JSON.stringify(current.spec));let revision=current.revision,hash=current.digest,dirty=false,simulated=null;
+    const notice=el('p','Черновик v'+spec.version,'due'),editor=el('div'),trace=el('div');
+    body.append(notice,editor);
+    const publish=actionButton(body,'Опубликовать версию',()=>{
+      if(dirty||simulated!==hash){status.textContent='Сохраните и проверьте черновик симуляцией.';return;}
+      if(!window.confirm('Опубликовать новую версию только для новых сделок?'))return;
+      run(async()=>{await call('scenario_graph_publish',{version:spec.version,revision,digest:hash});await fetchEditor();});
+    });
+    function updateGate(){publish.dataset.closed=String(dirty||simulated!==hash);publish.disabled=busy||dirty||simulated!==hash;notice.textContent='Черновик v'+spec.version+(dirty?' · несохранённые изменения':' · сохранён');}
+    function changed(){dirty=true;simulated=null;trace.replaceChildren();updateGate();}
+    function selectOf(parent,label,values,value,labeler){
+      const s=el('select');s.setAttribute('aria-label',label);
+      for(const x of values){const o=el('option',labeler(x));o.value=x;s.append(o);}s.value=value;parent.append(s);return s;
+    }
+    let selected=spec.initial;
+    function draw(){
+      editor.replaceChildren();
+      const names=spec.states.filter(x=>x!=='stopped');
+      if(!names.includes(selected))selected=spec.initial;
+      editor.append(el('h3','Состояния'));
+      const init=selectOf(editor,'Начальное состояние',names,spec.initial,stateName);
+      init.addEventListener('change',()=>{spec.initial=init.value;changed();});
+      const add=el('input');add.placeholder='Код нового состояния (латиница)';add.maxLength=64;add.setAttribute('aria-label','Код нового состояния');editor.append(add);
+      actionButton(editor,'Добавить состояние',()=>{
+        const value=add.value.trim();
+        if(!/^[a-z][a-z0-9_]{0,63}$/.test(value)||spec.states.includes(value)||spec.states.length>=128){status.textContent='Укажите уникальный код на латинице.';return;}
+        spec.states.push(value);selected=value;changed();draw();
+      });
+      const state=selectOf(editor,'Редактируемое состояние',names,selected,stateName);
+      state.addEventListener('change',()=>{selected=state.value;draw();});
+      if(selected!==spec.initial)actionButton(editor,'Удалить выбранное состояние',()=>{
+        if(!window.confirm('Удалить состояние и все связанные переходы?'))return;
+        spec.states=spec.states.filter(x=>x!==selected);spec.edges=spec.edges.filter(x=>x.source!==selected&&x.target!==selected);selected=spec.initial;changed();draw();
+      });
+      editor.append(el('h3','Переходы · '+stateName(selected)));
+      for(const edge of spec.edges.filter(x=>x.source===selected)){
+        const row=el('div',undefined,'task');
+        const event=selectOf(row,'Событие перехода',data.events,edge.event,eventName);
+        const target=selectOf(row,'Следующее состояние',names,edge.target,stateName);
+        const template=selectOf(row,'Шаблон перехода',data.templates.map(x=>x.key),edge.template,k=>data.templates.find(x=>x.key===k).name);
+        for(const [input,key] of [[event,'event'],[target,'target'],[template,'template']])input.addEventListener('change',()=>{edge[key]=input.value;changed();});
+        actionButton(row,'Удалить переход',()=>{spec.edges=spec.edges.filter(x=>x!==edge);changed();draw();});editor.append(row);
+      }
+      actionButton(editor,'Добавить переход',()=>{
+        const free=data.events.find(x=>!spec.edges.some(e=>e.source===selected&&e.event===x));
+        if(!free||spec.edges.length>=1024){status.textContent='Все события уже используются или достигнут предел переходов.';return;}
+        spec.edges.push({source:selected,event:free,target:selected,template:data.templates[0].key});changed();draw();
+      });
+    }
+    draw();
+    const controls=el('div');body.insertBefore(controls,publish);
+    actionButton(controls,'Сохранить граф',()=>run(async()=>{
+      const saved=await call('scenario_graph_save',{spec,revision});
+      revision=saved.revision;hash=saved.digest;dirty=false;simulated=null;trace.replaceChildren();updateGate();
+    }));
+    const sim=el('details',undefined,'task');sim.append(el('summary','Симуляция без клиентов'));
+    const events=[];
+    const event=selectOf(sim,'Событие симуляции',data.simulation_events,'begin',eventName);
+    const sequence=el('p','События не выбраны','sub');
+    actionButton(sim,'Добавить событие',()=>{if(events.length<40)events.push(event.value);sequence.textContent=events.map(eventName).join(' → ');simulated=null;updateGate();});
+    actionButton(sim,'Очистить события',()=>{events.length=0;sequence.textContent='События не выбраны';trace.replaceChildren();simulated=null;updateGate();});
+    sim.append(sequence);
+    const consent=selectOf(sim,'Согласие в симуляции',['granted','unknown','declined'],'granted',x=>({granted:'Согласие есть',unknown:'Не подтверждено',declined:'Отказ'}[x]));
+    const flag=(name)=>{const label=el('label',name),input=el('input');input.type='checkbox';label.prepend(input);sim.append(label);input.addEventListener('change',()=>{simulated=null;updateGate();});return input;};
+    consent.addEventListener('change',()=>{simulated=null;updateGate();});
+    const blocked=flag('Контакт запрещён'),unknown=flag('Отправка не подтверждена'),closed=flag('Сделка закрыта');
+    actionButton(sim,'Запустить симуляцию',()=>{
+      if(!events.length){status.textContent='Добавьте хотя бы одно событие.';return;}
+      run(async()=>{const r=await call('scenario_graph_simulate',{spec,events,permission:consent.value,blocked:blocked.checked,unresolved:unknown.checked,closed:closed.checked});trace.replaceChildren();
+        trace.append(el('p','Состояний: '+r.states+' · переходов: '+r.edges,'sub'));
+        for(const item of r.trace)trace.append(el('p',stateName(item.source)+' → '+stateName(item.target)+' · '+(scenarioReasons[item.reason]||item.reason),'sub'));
+        simulated=r.digest;updateGate();});
+    });
+    sim.append(trace);controls.append(sim);updateGate();
+  }
+  panel.addEventListener('toggle',()=>{if(panel.open&&!body.childElementCount&&!busy&&!stale&&!expired)run(fetchEditor);});
+}
 function renderKizinka(parent,data,supervisor){
   const panel=el('details',undefined,'panel');panel.append(el('summary','Сценарий · Кизинка'));
   panel.append(el('p','Ручной сценарий общения на Вы, без давления. Перед использованием проверьте согласие, актуальные ссылки и условия. Не отправляет сообщения автоматически.','sub'));
@@ -637,7 +734,7 @@ async function load(){
       prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();
     }
   }
-  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;const playbook=await call('kizinka_playbook');catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);renderKizinka(catalog,playbook,data.supervisor);if(diag)renderDiagnostics(catalog,diag);
+  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;const playbook=await call('kizinka_playbook');catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);renderKizinka(catalog,playbook,data.supervisor);if(data.scenarios_enabled&&data.supervisor)renderGraphEditor(catalog);if(diag)renderDiagnostics(catalog,diag);
     const signout=actionButton(catalog,'Завершить сеанс',()=>run(async()=>{await call('session_end');clearPrivate();showReauth();}));}
 }
 async function run(action,{refreshOnly=false}={}){

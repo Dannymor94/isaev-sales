@@ -234,6 +234,10 @@ def status(bot,actor,deal):
 def api(bot,actor,op,data):
     if not getattr(bot,'scenarios_enabled',False):raise PermissionError('Scenario feature disabled')
     if op=='scenario_seed':return seed_default(bot,actor)
+    if op=='scenario_graph_editor':return graph_editor(bot,actor)
+    if op=='scenario_graph_save':return save_graph(bot,actor,data.get('spec'),data.get('revision'))
+    if op=='scenario_graph_simulate':return graph_simulation(bot,actor,data.get('spec'),data.get('events'),data.get('permission'),data.get('blocked'),data.get('unresolved'),data.get('closed'))
+    if op=='scenario_graph_publish':return publish_checked(bot,actor,data.get('version'),data.get('revision'),data.get('digest'))
     deal=data.get('id')
     if op=='scenario_status':return status(bot,actor,deal)
     if op=='scenario_attach':return attach(bot,actor,deal,data.get('version'),data.get('graph_digest'))
@@ -249,3 +253,44 @@ def api(bot,actor,op,data):
         return result
     if op=='scenario_approve':return approve(bot,actor,deal,data.get('event'),data.get('source_update'),data.get('request_id'),data.get('fingerprint'))
     raise ValueError('Unknown scenario operation')
+
+
+def graph_editor(bot,actor):
+    supervisor(bot,actor)
+    rows=bot.db.execute("SELECT version,digest,status,revision,spec FROM scenario_graphs WHERE graph_id='kizinka_manual' ORDER BY version DESC LIMIT 50").fetchall()
+    from commerce import KIZINKA_PLAYBOOK
+    from scenario_spike import TEMPLATES, EVENTS, GUARDED_EVENTS
+    return dict(versions=[dict(version=v,digest=h,status=s,revision=r) for v,h,s,r,_ in rows],
+                current=dict(version=rows[0][0],digest=rows[0][1],status=rows[0][2],revision=rows[0][3],spec=json.loads(rows[0][4])) if rows else None,
+                templates=[dict(key=k,name=n) for k,n,_,_ in KIZINKA_PLAYBOOK if k in TEMPLATES],
+                events=sorted(EVENTS-GUARDED_EVENTS),simulation_events=sorted(EVENTS))
+
+
+def graph_simulation(bot,actor,spec,events,permission,blocked,unresolved,closed):
+    supervisor(bot,actor)
+    from scenario_spike import simulate, EVENTS
+    graph=compile_graph(spec)
+    if graph.id!='kizinka_manual':raise ValueError('Unsupported scenario')
+    if not isinstance(events,list) or not 1<=len(events)<=40 or any(not isinstance(x,str) or x not in EVENTS for x in events):
+        raise ValueError('Choose 1–40 known events')
+    ctx=Context(permission,blocked,unresolved,closed)
+    trace=simulate(graph,events,ctx)
+    return dict(digest=graph.digest,trace=[asdict(x) for x in trace],states=len(graph.states),edges=len(graph.edges))
+
+
+def publish_checked(bot,actor,version,revision,expected_digest):
+    supervisor(bot,actor)
+    from scenario_spike import EVENTS
+    row=bot.db.execute("SELECT spec,digest FROM scenario_graphs WHERE graph_id='kizinka_manual' AND version=? AND revision=? AND status='draft'",(version,revision)).fetchone()
+    if not row or row[1]!=expected_digest:raise ValueError('Stale graph draft')
+    graph=compile_graph(json.loads(row[0]))
+    if graph.digest!=expected_digest:raise ValueError('Graph integrity mismatch')
+    if propose(graph,graph.initial,'begin',Context(permission='granted')).action!='draft':raise ValueError('Initial transition failed')
+    # Every state/event must honor hard guards independently of editable edges.
+    for state in graph.states:
+        for event in EVENTS:
+            if propose(graph,state,event,Context(permission='granted',contact_blocked=True)).action!='stop':raise ValueError('Stop guard failed')
+            if propose(graph,state,event,Context()).action=='draft':raise ValueError('Consent guard failed')
+            if propose(graph,state,event,Context(permission='granted',delivery_unknown=True)).action=='draft':raise ValueError('Delivery guard failed')
+            if propose(graph,state,event,Context(permission='granted',deal_closed=True)).action=='draft':raise ValueError('Closed deal guard failed')
+    return publish_graph(bot,actor,graph.id,version,revision,expected_digest)
