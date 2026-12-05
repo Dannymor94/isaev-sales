@@ -37,6 +37,8 @@ const catalog=document.getElementById('catalog');
 const money=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:0}).format(n);
 const firstTouch=document.getElementById('first-touch');
 const prospectPage=document.getElementById('prospects');
+const audiencePanel=document.getElementById('audience-panel');
+let audienceFilter={search:'',source:null,tour:null,consent:null,offset:0};
 let prospectSearch='',prospectOffset=0;
 const clientProfile=document.getElementById('client-profile');
 let selectedClient=null,clientSearch='',clientOffset=0,clientDealOffset=0,clientHistoryOffset=0;
@@ -534,6 +536,75 @@ function renderProspects(data){
   if(data.offset+data.items.length<data.total)actionButton(panel,'Следующие',()=>{prospectOffset=data.offset+data.limit;run(load);});
   prospectPage.append(panel);
 }
+function renderAudience(data){
+  audiencePanel.replaceChildren();audiencePanel.hidden=false;
+  const panel=el('details',undefined,'panel');panel.open=true;panel.append(el('summary','Аудитория · '+data.total));
+  panel.append(el('p','Закрытый тестовый каталог. Источник, участие и разрешение на коммуникацию учитываются раздельно. Отправка сообщений недоступна.','sub'));
+  const filters=el('div',undefined,'audience-filters');
+  const q=field(filters,'Поиск в аудитории','search',audienceFilter.search);q.maxLength=120;
+  function filter(title,options,value){
+    const l=el('label',title),select=el('select');const all=el('option','Все');all.value='';select.append(all);
+    for(const item of options){const o=el('option',item.label);o.value=item.id;select.append(o);}
+    select.value=value||'';l.append(select);filters.append(l);return select;
+  }
+  const sources=filter('Источник аудитории',data.sources,audienceFilter.source);
+  const tours=filter('Подтверждённый тур',data.tours,audienceFilter.tour);
+  const consentLabels={unknown:'Не получено',granted:'Подтверждено',revoked:'Отозвано',blocked:'Контакт прекращён'};
+  const consent=filter('Согласие на маркетинг',Object.entries(consentLabels).map(([id,label])=>({id,label})),audienceFilter.consent);
+  panel.append(filters);
+  const actions=el('div',undefined,'actions');panel.append(actions);
+  actionButton(actions,'Найти в аудитории',()=>{audienceFilter={search:q.value,source:sources.value||null,tour:tours.value||null,consent:consent.value||null,offset:0};run(load);});
+  actionButton(actions,'Сбросить аудиторию',()=>{audienceFilter={search:'',source:null,tour:null,consent:null,offset:0};run(load);});
+  for(const d of data.items){
+    const card=el('details',undefined,'audience-entry');
+    card.append(el('summary',d.name+' · #'+d.target_id));
+    const mark=el('span',consentLabels[d.consent]||'Не определено','audience-state');mark.dataset.consent=d.consent;card.append(mark);
+    card.append(el('p','Первичный источник: '+(d.legacy_source||'Не указан'),'sub'));
+    card.append(el('p','Источники: '+(d.sources.map(x=>x.label).join(', ')||'Не указаны'),'sub'));
+    card.append(el('p','Подтверждённые туры: '+(d.tours.map(x=>x.label).join(', ')||'Нет подтверждения'),'sub'));
+    card.append(el('p','Разрешение на контакт: '+({unknown:'Не получено',granted:'Подтверждено',declined:'Отказ'}[d.legacy_permission]||'Не определено'),'sub'));
+    card.append(el('p',d.eligible_for_review?'Допустима только дальнейшая проверка; отправка запрещена.':'Рекламная отправка запрещена.','sub'));
+    if(d.linked_to_crm)actionButton(card,'Открыть профиль #'+d.target_id,()=>openClient(d.target_id));
+    else card.append(el('p','Нет профиля в CRM','sub'));
+    panel.append(card);
+  }
+  if(!data.items.length)panel.append(el('p','Контакты не найдены.','empty'));
+  const pager=el('div',undefined,'actions');panel.append(pager);
+  if(data.offset>0)actionButton(pager,'Предыдущие контакты аудитории',()=>{audienceFilter.offset=Math.max(0,data.offset-data.limit);run(load);});
+  if(data.offset+data.items.length<data.total)actionButton(pager,'Следующие контакты аудитории',()=>{audienceFilter.offset=data.offset+data.limit;run(load);});
+  const reg=el('details',undefined,'task');reg.append(el('summary','Зарегистрировать источник'));
+  const sourceId=field(reg,'Код источника'),sourceLabel=field(reg,'Название источника');sourceId.maxLength=40;sourceLabel.maxLength=120;
+  actionButton(reg,'Сохранить источник',()=>run(async()=>{await call('audience_source_register',{source_id:sourceId.value,label:sourceLabel.value});await load();}));panel.append(reg);
+  const imp=el('details',undefined,'task');imp.append(el('summary','Импорт аудитории · CSV'));
+  imp.append(el('p','Только синтетические записи с разрешёнными тестовыми ID. Предпросмотр ничего не записывает.','sub'));
+  const mode=el('select');mode.setAttribute('aria-label','Режим импорта аудитории');
+  for(const [id,title] of [['existing','Привязать источники существующих контактов'],['new','Зарегистрировать новые контакты']]){const o=el('option',title);o.value=id;mode.append(o);}
+  imp.append(mode);
+  const hint=el('p','','sub');imp.append(hint);
+  const csv=el('textarea');csv.setAttribute('aria-label','CSV аудитории');csv.maxLength=32000;imp.append(csv);
+  const result=el('div');let prepared=null;
+  function invalidate(){prepared=null;result.replaceChildren();hint.textContent=mode.value==='existing'?'Заголовок: target_id,source_id':'Заголовок: target_id,name,source_id,direction,evidence_ref';csv.placeholder=mode.value==='existing'?'target_id,source_id':'target_id,name,source_id,direction,evidence_ref';}
+  invalidate();mode.addEventListener('change',invalidate);csv.addEventListener('input',invalidate);
+  actionButton(imp,'Проверить CSV',()=>run(async()=>{
+    invalidate();const raw=csv.value;const chosen=mode.value;
+    const p=await call('audience_preview',{mode:chosen,csv:raw});
+    if(typeof p.fingerprint!=='string')throw Error('Предпросмотр не подтверждён.');
+    const random=new Uint8Array(16);crypto.getRandomValues(random);
+    const batch='ui_'+Array.from(random,n=>n.toString(16).padStart(2,'0')).join('');
+    prepared={mode:chosen,csv:raw,fingerprint:p.fingerprint,batch_id:batch};
+    result.append(el('p','Предпросмотр получен. Проверьте количество записей.','sub'));
+    for(const [key,title] of [['rows','Строк'],['new_contacts','Новых контактов'],['new_links','Новых связей'],['existing_links','Существующих связей'],['added','Будет добавлено'],['existing','Уже существует']]){
+      if(typeof p[key]==='number')result.append(el('p',title+': '+p[key]));
+    }
+    const commit=actionButton(result,'Подтвердить импорт',()=>{
+      if(!prepared||prepared.csv!==csv.value||prepared.mode!==mode.value)return;
+      if(!window.confirm('Сохранить проверенный тестовый пакет?'))return;
+      const request=prepared;run(async()=>{await call('audience_apply',request);prepared=null;audienceFilter.offset=0;await load();});
+    });commit.className='primary';
+  }));
+  imp.append(result);panel.append(imp);audiencePanel.append(panel);
+}
+
 async function renderInvites(){
   const data=await call('invitations');
   firstTouch.replaceChildren();
@@ -760,8 +831,8 @@ function renderRecovery(){
   const b=actionButton(recovery,'Удалить временные черновики',()=>{recovered=[];renderRecovery();});b.dataset.safe='true';
 }
 function clearPrivate(){
-  for(const id of ['home','dialogs','contact-list','deals','summary','prospects','client-profile','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();
-  count.textContent='';catalogData={products:[],templates:[],preferences:{}};recovered=[];renderRecovery();
+  for(const id of ['home','dialogs','contact-list','deals','summary','audience-panel','prospects','client-profile','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();
+  audiencePanel.hidden=true;audienceFilter={search:'',source:null,tour:null,consent:null,offset:0};count.textContent='';catalogData={products:[],templates:[],preferences:{}};recovered=[];renderRecovery();
 }
 function lockControls(){
   for(const x of document.querySelectorAll('button,input,select,textarea')){
@@ -787,10 +858,12 @@ async function load(){
     const directory=document.getElementById('contact-list');
     if(selectedClient!==null){
       const detail=await call('client_detail',{client_id:selectedClient,deal_offset:clientDealOffset,history_offset:clientHistoryOffset});
-      directory.hidden=true;prospectPage.hidden=true;firstTouch.hidden=true;renderClientProfile(detail);
+      directory.hidden=true;audiencePanel.hidden=true;audiencePanel.replaceChildren();prospectPage.hidden=true;firstTouch.hidden=true;renderClientProfile(detail);
     }else{
       const clients=await call('client_directory',{search:clientSearch,offset:clientOffset});
       const pre=data.supervisor?await call('prospects',{search:prospectSearch,offset:prospectOffset}):null;
+      const aud=data.supervisor&&data.audience_enabled?await call('audience_catalog',audienceFilter):null;
+      audiencePanel.hidden=!aud;audiencePanel.replaceChildren();if(aud)renderAudience(aud);
       clientProfile.hidden=true;clientProfile.replaceChildren();directory.hidden=false;renderDirectory(clients);
       prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();
     }
