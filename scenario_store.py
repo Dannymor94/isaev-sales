@@ -227,7 +227,7 @@ def status(bot,actor,deal):
                     latest=dict(digest=latest[0],version=latest[1]) if latest else None,
                     can_attach=bool(not instance and latest and permission=='granted' and not blocked and not unresolved and not closed),
                     can_seed=bool(actor in bot.supervisors and not db.execute("SELECT 1 FROM scenario_graphs WHERE graph_id='kizinka_manual'").fetchone()),
-                    permission=permission,blocked=blocked,unresolved=unresolved,closed=closed,deal_version=row[2],source_update=source,
+                    permission=permission,blocked=blocked,unresolved=unresolved,closed=closed,deal_version=row[2],profile_version=row[3],source_update=source,
                     latest_inbound=inbound,inbound_pending=bool(inbound and inbound[1]!='done'),history=history(bot,actor,deal) if instance else {'items':[],'next_before':None})
 
 
@@ -240,7 +240,7 @@ def api(bot,actor,op,data):
     if op=='scenario_graph_editor':return graph_editor(bot,actor)
     if op=='scenario_graph_save':return save_graph(bot,actor,data.get('spec'),data.get('revision'))
     if op=='scenario_graph_simulate':return graph_simulation(bot,actor,data.get('spec'),data.get('events'),data.get('permission'),data.get('blocked'),data.get('unresolved'),data.get('closed'))
-    if op=='scenario_graph_publish':return publish_checked(bot,actor,data.get('version'),data.get('revision'),data.get('digest'))
+    if op=='scenario_graph_publish':return publish_checked(bot,actor,data.get('version'),data.get('revision'),data.get('digest'),data.get('simulation'))
     deal=data.get('id')
     if op=='scenario_status':return status(bot,actor,deal)
     if op=='scenario_classify':
@@ -290,7 +290,7 @@ def graph_simulation(bot,actor,spec,events,permission,blocked,unresolved,closed)
     return dict(digest=graph.digest,trace=[asdict(x) for x in trace],states=len(graph.states),edges=len(graph.edges))
 
 
-def publish_checked(bot,actor,version,revision,expected_digest):
+def publish_checked(bot,actor,version,revision,expected_digest,simulation):
     supervisor(bot,actor)
     from scenario_spike import EVENTS
     row=bot.db.execute("SELECT spec,digest FROM scenario_graphs WHERE graph_id='kizinka_manual' AND version=? AND revision=? AND status='draft'",(version,revision)).fetchone()
@@ -298,6 +298,9 @@ def publish_checked(bot,actor,version,revision,expected_digest):
     graph=compile_graph(json.loads(row[0]))
     if graph.digest!=expected_digest:raise ValueError('Graph integrity mismatch')
     if propose(graph,graph.initial,'begin',Context(permission='granted')).action!='draft':raise ValueError('Initial transition failed')
+    if not isinstance(simulation,dict) or set(simulation)!={'events','permission','blocked','unresolved','closed'}:
+        raise ValueError('Simulation required')
+    graph_simulation(bot,actor,json.loads(row[0]),**simulation)
     # Every state/event must honor hard guards independently of editable edges.
     for state in graph.states:
         for event in EVENTS:

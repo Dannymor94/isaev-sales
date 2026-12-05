@@ -160,6 +160,75 @@ def drill_v06():
         print('RELEASE DRILL PASS: exact V0.6 -> V0.7 -> restart/restore; V0.6 pre-upgrade rollback')
 
 
+V071='03fa7745a9153fc15f0d06669700a5109fc0ac35'
+V071_MODULES=V06_MODULES+('prospects.py','workspace.py')
+V071_SEED=V06_SEED.replace("db.close()", """
+from workspace import note_add,detail
+from prospects import create,update
+from commerce import save_template
+note_add(b,1,3,detail(b,1,3)['profile_version'],'Existing V071 note')
+create(b,1,dict(target_id=3,name='Synthetic',source='Test retreat',direction='tours'))
+update(b,1,dict(target_id=3,version=0,kind='permission_granted',note='Synthetic evidence'))
+save_template(b,1,dict(name='V071 template',text='Draft only',active=True))
+db.close()
+""")
+
+
+def all_records(db,names=None):
+    if names is None:
+        names=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    return {t:db.execute('SELECT * FROM "'+t.replace('"','""')+'" ORDER BY rowid').fetchall() for t in names}
+
+
+def drill_v071():
+    from scenario_store import seed_default,status,attach,preview,approve,history
+    from scenario_analytics import report
+    with tempfile.TemporaryDirectory() as d:
+        path=pathlib.Path(d)
+        old=path/'old';old.mkdir()
+        for module in V071_MODULES:
+            (old/module).write_bytes(subprocess.check_output(['git','show',V071+':'+module],cwd=ROOT))
+        src=path/'v071.sqlite3'
+        subprocess.run([sys.executable,'-c',V071_SEED,str(src)],cwd=old,check=True)
+        with sqlite3.connect(src) as db:
+            before=all_records(db);checks(db)
+        pre=path/'pre.sqlite3';snapshot(src,pre)
+        digest=hashlib.sha256(pre.read_bytes()).hexdigest()
+        upgraded=path/'v08.sqlite3';snapshot(pre,upgraded)
+        db=sqlite3.connect(upgraded)
+        bot=Bot(blocked_api,db,-1001234567890,{1},{2,3,4},forum=True,supervisors={1})
+        assert all_records(db,before)==before,'V0.7.1 records changed'
+        assert not bot.scenarios_enabled
+        assert db.execute('SELECT count(*) FROM scenario_instances').fetchone()[0]==0
+        seed_default(bot,1)
+        deal=db.execute('SELECT id FROM deals WHERE client_id=3').fetchone()[0]
+        s=status(bot,1,deal)
+        attach(bot,1,deal,s['deal_version'],s['latest']['digest'])
+        p=preview(bot,1,deal,'begin',2)
+        r=approve(bot,1,deal,'begin',2,'migration_request_001',p['fingerprint'])
+        assert r['state']=='introduced'
+        assert all_records(db,before)==before,'Scenario modified unrelated CRM records'
+        checks(db);db.close()
+        post=path/'post.sqlite3';snapshot(upgraded,post)
+        restored=path/'restored.sqlite3';snapshot(post,restored)
+        with sqlite3.connect(restored) as db:
+            bot=Bot(blocked_api,db,-1001234567890,{1},{2,3,4},forum=True,supervisors={1})
+            assert not bot.scenarios_enabled
+            assert all_records(db,before)==before
+            assert status(bot,1,deal)['instance']['state']=='introduced'
+            assert len(history(bot,1,deal)['items'])==1
+            assert approve(bot,1,deal,'begin',2,'migration_request_001',p['fingerprint'])['replayed']
+            assert report(bot,1)['draft']==1
+            assert report(bot,1)['paid_rub']==5000
+            checks(db)
+        assert hashlib.sha256(pre.read_bytes()).hexdigest()==digest
+        rollback=path/'rollback.sqlite3';snapshot(pre,rollback)
+        subprocess.run([sys.executable,'-c',"import sqlite3,sys; from bot import Bot; db=sqlite3.connect(sys.argv[1]); Bot(lambda *a,**k: (_ for _ in ()).throw(AssertionError('network')),db,-1001234567890,{1},{2,3,4},forum=True,supervisors={1}); assert db.execute('SELECT SUM(amount_rub) FROM payment_entries').fetchone()[0]==5000; assert db.execute('PRAGMA integrity_check').fetchone()==('ok',); db.close()",str(rollback)],cwd=old,check=True)
+        with sqlite3.connect(rollback) as db:assert all_records(db)==before
+        print('RELEASE DRILL PASS: exact V0.7.1 -> V0.8 -> restart/restore; V0.7.1 pre-upgrade rollback')
+
+
 if __name__=='__main__':
     main()
     drill_v06()
+    drill_v071()

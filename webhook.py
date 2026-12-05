@@ -62,9 +62,11 @@ def make_handler(bot, secret, crm_token=None):
             if not crm_token: return self.reply(404)
             try:
                 length=int(self.headers.get('Content-Length','0'))
-                if not 0<length<=16384: return self.reply(413)
+                if not 0<length<=131072: return self.reply(413)
                 if self.headers.get('Content-Type','').split(';')[0]!='application/json': return self.reply(415)
                 data=json.loads(self.rfile.read(length))
+                if length>16384 and (not isinstance(data,dict) or data.get('op') not in ('scenario_graph_save','scenario_graph_simulate')):
+                    return self.reply(413)
                 result=dispatch(bot,crm_token,data)
             except CRMAuthError:
                 self.send_response(403)
@@ -143,7 +145,7 @@ def main():
     if bot.forum and not api('getChat',chat_id=chat).get('is_forum'):
         raise SystemExit('FORUM_MODE requires a forum supergroup')
     crm_token=os.environ['BOT_TOKEN'] if os.getenv('CRM_ENABLED')=='1' else None
-    bot.crm_url=base.rstrip('/')+'/crm?v=08d' if crm_token else None
+    bot.crm_url=base.rstrip('/')+'/crm?v=08e' if crm_token else None
     bot.scenarios_enabled=bool(crm_token and os.getenv('SCENARIOS_ENABLED')=='1')
     bot.reminders_enabled=bool(crm_token and os.getenv('STAFF_REMINDERS_ENABLED')=='1')
     with PilotServer(('0.0.0.0', int(os.getenv('PORT', '8080'))), make_handler(bot, secret, crm_token)) as server:

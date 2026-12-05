@@ -23,7 +23,7 @@ class ScenarioAnalyticsTests(unittest.TestCase):
         spec=json.loads(Path(__file__).with_name('scenarios').joinpath('kizinka_v1.json').read_text())
         spec['version']=2
         g=self.rpc('scenario_graph_save',spec=spec,revision=None)
-        self.rpc('scenario_graph_publish',version=2,revision=g['revision'],digest=g['digest'])
+        self.rpc('scenario_graph_publish',version=2,revision=g['revision'],digest=g['digest'],simulation=dict(events=['begin'],permission='granted',blocked=False,unresolved=False,closed=False))
         self.attach(3)
         self.calls.clear()
     def api(self,m,**kw):
