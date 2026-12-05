@@ -158,7 +158,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
         if bot.forum and topic_state=='ready' and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
         records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid,followup_text=draft or '',followup_due=draft_due or '',followup_ready=draft_ready,contact_blocked=bool(blocked),topic_state=topic_state,card_state=card_state))
-    return {'deals':records,'limit':limit,'offset':offset,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'followup_due_count':followup_due_count,'now_local':now_local,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor,'scenarios_enabled':bool(getattr(bot,'scenarios_enabled',False))}
+    return {'deals':records,'limit':limit,'offset':offset,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'followup_due_count':followup_due_count,'now_local':now_local,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor,'scenarios_enabled':bool(getattr(bot,'scenarios_enabled',False)), 'audience_enabled':actor in bot.supervisors and getattr(bot,'audience_offline_enabled',False) is True}
 
 
 def dispatch(bot, token, data):
@@ -176,6 +176,9 @@ def dispatch(bot, token, data):
     if isinstance(op,str) and op.startswith('scenario_'):
         from scenario_store import api
         return api(bot,actor,op,data)
+    if isinstance(op,str) and op.startswith('audience_'):
+        from audience_api import dispatch_audience
+        return dispatch_audience(bot,actor,op,data)
     if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'),data.get('deal_id'))
     if op=='client_directory':return workspace.directory(bot,actor,data.get('search',''),data.get('offset',0))
     if op=='client_detail':return workspace.detail(bot,actor,data.get('client_id'),data.get('deal_offset',0),data.get('history_offset',0))
