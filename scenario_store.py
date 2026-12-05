@@ -233,6 +233,9 @@ def status(bot,actor,deal):
 
 def api(bot,actor,op,data):
     if not getattr(bot,'scenarios_enabled',False):raise PermissionError('Scenario feature disabled')
+    if op=='scenario_analytics':
+        from scenario_analytics import report
+        return report(bot,actor,data.get('version'))
     if op=='scenario_seed':return seed_default(bot,actor)
     if op=='scenario_graph_editor':return graph_editor(bot,actor)
     if op=='scenario_graph_save':return save_graph(bot,actor,data.get('spec'),data.get('revision'))

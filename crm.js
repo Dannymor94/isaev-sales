@@ -584,6 +584,43 @@ function renderTemplateEditor(parent,items){
   form(null);for(const item of items)form(item);
   parent.append(panel);
 }
+function renderScenarioAnalytics(parent){
+  const panel=el('details',undefined,'panel');panel.append(el('summary','Аналитика сценариев'));
+  const content=el('div');panel.append(content);parent.append(panel);
+  const stateName=x=>scenarioStates[x]||x;
+  async function fetchReport(version=null){
+    const r=await call('scenario_analytics',{version});content.replaceChildren();
+    content.append(el('p','Кизинка · за всё время · только разрешённые тестовые сделки. Числа отражают учёт CRM, а не подтверждённые системой платежи или доставку.','sub'));
+    const filter=el('select');filter.setAttribute('aria-label','Версия для аналитики');
+    const all=el('option','Все версии');all.value='';filter.append(all);
+    for(const v of r.versions){const o=el('option','Версия '+v);o.value=String(v);filter.append(o);}
+    filter.value=version===null?'':String(version);filter.addEventListener('change',()=>run(()=>fetchReport(filter.value?Number(filter.value):null)));content.append(filter);
+    actionButton(content,'Обновить аналитику',()=>run(()=>fetchReport(version)));
+    const grid=el('div',undefined,'metrics');
+    for(const [name,value] of [['Сделок со сценарием',r.instances],['Решений с черновиком',r.draft],['Решений на проверку',r.review],['Контакт прекращён',r.effective_stopped],['Без решений '+r.idle_days+' дн.',r.idle],['Успешные сделки',r.won],['Закрыты без продажи',r.lost],['Учтено оплат минус возвраты',money(r.paid_rub)]]){
+      const metric=el('div',undefined,'metric');metric.append(el('span',name),el('b',String(value)));grid.append(metric);
+    }
+    content.append(grid,el('p','Решения с черновиком не означают отправку. Просмотры рекомендаций и доставка не учитываются. Успех сделки определяется текущим статусом CRM.','sub'));
+    if(!r.instances){content.append(el('p','Пока нет подключённых сделок.','empty'));return;}
+    const states=el('details');states.open=true;states.append(el('summary','Состояния и остановки'));
+    for(const x of r.states){
+      const row=el('div',undefined,'task');
+      row.append(el('p','v'+x.version+' · '+stateName(x.state)),el('p','Сейчас: '+x.current+' · посещали по журналу: '+x.reached+' · без решений: '+x.idle,'sub'));states.append(row);
+    }
+    states.append(el('p','Состояния могут посещаться повторно. Это не линейная воронка; внешний отказ может быть виден в текущем состоянии без перехода в журнале.','sub'));content.append(states);
+    const edges=el('details');edges.append(el('summary','Переходы между состояниями'));
+    for(const x of r.edges){const pct=x.source_reached?Math.round(100*x.distinct_deals/x.source_reached):0;edges.append(el('p','v'+x.version+' · '+stateName(x.source)+' → '+stateName(x.target)),el('p',x.distinct_deals+' / '+x.source_reached+' сделок ('+pct+'%) · решений: '+x.decisions,'sub'));}
+    if(!r.edges.length)edges.append(el('p','Нет зафиксированных переходов.','sub'));
+    edges.append(el('p','Доля уникальных сделок, прошедших переход, среди посетивших исходное состояние. Доли разных веток могут суммарно превышать 100%.','sub'));content.append(edges);
+    const reviews=el('details');reviews.append(el('summary','Причины проверки менеджером'));
+    for(const [reason,n] of Object.entries(r.review_reasons))reviews.append(el('p',(scenarioReasons[reason]||reason)+' · '+n,'sub'));
+    if(!Object.keys(r.review_reasons).length)reviews.append(el('p','Нет зафиксированных решений на проверку.','sub'));content.append(reviews);
+    const versions=el('details');versions.append(el('summary','Сравнение версий'));
+    for(const v of r.by_version){const row=el('div',undefined,'task');row.append(el('p','Версия '+v.version+' · '+v.instances+' сделок'),el('p','Успешно: '+v.won+' · без продажи: '+v.lost+' · открыто: '+v.open,'sub'),el('p','Черновики: '+v.draft+' · проверки: '+v.review+' · оплаты: '+money(v.paid_rub),'sub'));versions.append(row);}
+    versions.append(el('p','Сравнение описательное: группы отличаются по составу и длительности наблюдения. Это не доказательство эффективности версии.','sub'));content.append(versions);
+  }
+  panel.addEventListener('toggle',()=>{if(panel.open&&!content.childElementCount&&!busy&&!stale&&!expired)run(()=>fetchReport());});
+}
 function renderGraphEditor(parent){
   const panel=el('details',undefined,'panel');panel.append(el('summary','Конструктор сценариев'));
   const body=el('div');panel.append(body);parent.append(panel);
@@ -756,7 +793,7 @@ async function load(){
       prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();
     }
   }
-  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;const playbook=await call('kizinka_playbook');catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);renderKizinka(catalog,playbook,data.supervisor);if(data.scenarios_enabled&&data.supervisor)renderGraphEditor(catalog);if(diag)renderDiagnostics(catalog,diag);
+  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;const playbook=await call('kizinka_playbook');catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);renderKizinka(catalog,playbook,data.supervisor);if(data.scenarios_enabled&&data.supervisor){renderGraphEditor(catalog);renderScenarioAnalytics(catalog);}if(diag)renderDiagnostics(catalog,diag);
     const signout=actionButton(catalog,'Завершить сеанс',()=>run(async()=>{await call('session_end');clearPrivate();showReauth();}));}
 }
 async function run(action,{refreshOnly=false}={}){
