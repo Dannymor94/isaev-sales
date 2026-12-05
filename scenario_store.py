@@ -240,6 +240,15 @@ def api(bot,actor,op,data):
     if op=='scenario_graph_publish':return publish_checked(bot,actor,data.get('version'),data.get('revision'),data.get('digest'))
     deal=data.get('id')
     if op=='scenario_status':return status(bot,actor,deal)
+    if op=='scenario_classify':
+        from scenario_intent import classify
+        # The operator supplies text explicitly; never retrieve or persist Telegram content.
+        with transaction(bot.db):
+            client,_=scope(bot,actor,deal)
+            if not bot.db.execute('SELECT 1 FROM scenario_instances WHERE deal_id=? AND client_id=?',(deal,client)).fetchone():
+                raise ValueError('Scenario unavailable')
+            result=classify(data.get('text'))
+        return result
     if op=='scenario_attach':return attach(bot,actor,deal,data.get('version'),data.get('graph_digest'))
     if op=='scenario_history':return history(bot,actor,deal,data.get('before'))
     if op=='scenario_preview':

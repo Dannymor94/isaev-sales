@@ -305,7 +305,29 @@ function renderScenario(parent,d){
     const manual=el('option','Ручная фиксация менеджером');manual.value='';source.append(manual);
     if(s.source_update!==null){const o=el('option','Последнее входящее #'+s.source_update);o.value=String(s.source_update);source.append(o);source.value=o.value;}
     const recommendation=el('div');event.addEventListener('change',()=>recommendation.replaceChildren());source.addEventListener('change',()=>recommendation.replaceChildren());
-    content.append(event,source);
+    const intent=el('details',undefined,'task');intent.append(el('summary','Распознать ответ клиента'));
+    intent.append(el('p','Вставьте ответ вручную. Текст анализируется правилами на сервере, не сохраняется и не передаётся LLM. Выберите событие самостоятельно.','sub'));
+    const input=el('textarea');input.maxLength=2000;input.setAttribute('aria-label','Ответ клиента для распознавания');intent.append(input);
+    const suggestion=el('div');let suggested=null;
+    const topicLabels={price:'Стоимость',housing:'Размещение',schedule:'Даты',payment:'Оплата',program:'Программа',invite:'Приглашение',later:'Отложенное решение',ready:'Готовность к участию',interest:'Интерес',refusal:'Возможный отказ'};
+    const why={ambiguous_context:'Неоднозначный контекст или цитата',explicit_optout:'Явный отказ от общения',possible_optout:'Возможный отказ — проверьте контекст',negation:'Обнаружено отрицание',multiple_events:'Несколько разных намерений',no_rule:'Нет надёжного правила',single_event:'Совпадение с одним типом события'};
+    input.addEventListener('input',()=>{suggested=null;suggestion.replaceChildren();recommendation.replaceChildren();});
+    actionButton(intent,'Распознать намерение',()=>{
+      if(!input.value.trim()){status.textContent='Вставьте ответ клиента.';return;}
+      run(async()=>{
+        suggestion.replaceChildren();recommendation.replaceChildren();
+        const result=await call('scenario_classify',{id:d.id,text:input.value});
+        suggested=result.event;
+        suggestion.append(el('p','Предложение: '+eventLabel(result.event),'due'),el('p',why[result.reason]||result.reason,'sub'));
+        if(result.topics.length)suggestion.append(el('p','Темы: '+result.topics.map(x=>topicLabels[x]||x).join(', '),'sub'));
+        actionButton(suggestion,'Выбрать предложенное событие',()=>{
+          if(suggested===null||busy||stale||expired)return;
+          event.value=suggested;recommendation.replaceChildren();input.value='';suggestion.replaceChildren();suggested=null;
+          status.textContent='Событие выбрано. Проверьте его и рассчитайте рекомендацию.';
+        });
+      });
+    });
+    intent.append(suggestion);content.append(intent,event,source);
     actionButton(content,'Рассчитать рекомендацию',()=>run(async()=>{
       recommendation.replaceChildren();
       const p=await call('scenario_preview',{id:d.id,event:event.value,source_update:source.value?Number(source.value):null});
