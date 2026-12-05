@@ -52,23 +52,31 @@ def add_event(db,target,actor,kind,note):
     db.execute('INSERT INTO prospect_events(target_id,actor_id,kind,note) VALUES (?,?,?,?)',(target,actor,kind,note))
 
 
-def create(bot,actor,data):
+def create_in_transaction(bot,actor,data):
+    if not bot.db.in_transaction:raise RuntimeError('Prospect creation requires transaction')
     supervisor(bot,actor)
     target=data.get('target_id');target_ok(bot,target)
     name=text(data.get('name'),120);source=text(data.get('source'),100)
     direction=data.get('direction')
     if direction not in DEAL_DIRECTIONS:raise ValueError('Invalid direction')
-    with bot.db:
-        existing=bot.db.execute('SELECT name,source,direction FROM prospects WHERE target_id=?',(target,)).fetchone()
-        if existing:
-            if existing!=(name,source,direction):raise ValueError('Contact already exists')
-            return {'target_id':target}
-        if bot.db.execute('SELECT 1 FROM invitations WHERE target_id=? AND state IN (\'prepared\',\'sent\')',(target,)).fetchone():
-            raise ValueError('Existing invitation: use existing workflow before creating prospect')
-        permission='declined' if contact_blocked(bot.db,target) or bot.db.execute("SELECT 1 FROM invitations WHERE target_id=? AND state='declined'",(target,)).fetchone() else 'unknown'
-        bot.db.execute('INSERT INTO prospects(target_id,name,source,direction,permission) VALUES (?,?,?,?,?)',(target,name,source,direction,permission))
-        add_event(bot.db,target,actor,'created','Контакт зарегистрирован вручную')
+    existing=bot.db.execute('SELECT name,source,direction FROM prospects WHERE target_id=?',(target,)).fetchone()
+    if existing:
+        if existing!=(name,source,direction):raise ValueError('Contact already exists')
+        return {'target_id':target}
+    if bot.db.execute('SELECT 1 FROM invitations WHERE target_id=? AND state IN (\'prepared\',\'sent\')',(target,)).fetchone():
+        raise ValueError('Existing invitation: use existing workflow before creating prospect')
+    permission='declined' if contact_blocked(bot.db,target) or bot.db.execute("SELECT 1 FROM invitations WHERE target_id=? AND state='declined'",(target,)).fetchone() else 'unknown'
+    bot.db.execute('INSERT INTO prospects(target_id,name,source,direction,permission) VALUES (?,?,?,?,?)',(target,name,source,direction,permission))
+    add_event(bot.db,target,actor,'created','Контакт зарегистрирован вручную')
     return {'target_id':target}
+
+
+
+def create(bot,actor,data):
+    with bot.db:
+        # SQLite's context manager does not begin a transaction until a write.
+        if not bot.db.in_transaction:bot.db.execute('BEGIN IMMEDIATE')
+        return create_in_transaction(bot,actor,data)
 
 
 def update(bot,actor,data):
