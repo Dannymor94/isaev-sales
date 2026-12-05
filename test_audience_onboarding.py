@@ -71,7 +71,7 @@ class OnboardingTests(unittest.TestCase):
     def test_historical_refusal(self):
         with self.db:
             set_contact(self.db,2,1,True,'synthetic')
-            set_contact(self.db,2,1,False,'synthetic')
+            set_contact(self.db,2,2,False,'synthetic')
         with self.assertRaises(PermissionError):preview(self.bot,1,HEADER+ROW)
         self.assertEqual(self.count('prospects'),0)
     def test_mid_batch_failure(self):
