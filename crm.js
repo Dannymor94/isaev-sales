@@ -567,7 +567,7 @@ function renderAudience(data){
     const evidenceForm=el('details',undefined,'task');evidenceForm.append(el('summary','Участие и согласия'));
     evidenceForm.append(el('p','Только тестовые основания. Фиксация участия не даёт разрешения на рекламу.','sub'));
     if(d.consent!=='blocked'&&data.tours.length){
-      const available=data.tours.filter(t=>!d.tours.some(x=>x.id===t.id));
+      const available=data.tours.filter(t=>!d.tours.some(x=>x.id===t.id)&&!(d.retracted_tour_ids||[]).includes(t.id));
       if(available.length){
         const tourLabel=el('label','Тур для подтверждения #'+d.target_id),tourSelect=el('select');tourSelect.setAttribute('aria-label','Тур для подтверждения #'+d.target_id);
         for(const t of available){const option=el('option',t.label);option.value=t.id;tourSelect.append(option);}
@@ -581,6 +581,19 @@ function renderAudience(data){
         });
       }
     }
+    if(d.tours.length){
+      const correction=el('details',undefined,'task');correction.append(el('summary','Исправить ошибочное участие'));
+      const label=el('label','Тур для отмены #'+d.target_id),select=el('select');select.setAttribute('aria-label','Тур для отмены #'+d.target_id);
+      for(const t of d.tours){const o=el('option',t.label);o.value=t.id;select.append(o);}
+      label.append(select);correction.append(label);
+      const ref=field(correction,'Основание исправления #'+d.target_id);ref.maxLength=80;
+      actionButton(correction,'Отменить подтверждение #'+d.target_id,()=>{
+        if(!ref.value.trim()){status.textContent='Укажите тестовое основание исправления.';return;}
+        if(!window.confirm('Подтвердить исправление? Участие исключается из каталога, запись остаётся в журнале.'))return;
+        run(async()=>{await call('audience_participation_retract',{target_id:d.target_id,tour_id:select.value,evidence_ref:ref.value,verified:true});await load();});
+      });evidenceForm.append(correction);
+    }
+    if((d.retracted_tour_ids||[]).length)evidenceForm.append(el('p','Отменённых подтверждений: '+d.retracted_tour_ids.length,'sub'));
     if(Number.isInteger(d.consent_version)&&d.consent_decision!=='revoked'){
       const consentLabel=el('label','Действие с согласием #'+d.target_id),decision=el('select');decision.setAttribute('aria-label','Действие с согласием #'+d.target_id);
       for(const [id,title] of (d.consent_decision==='unknown'&&d.consent!=='blocked'?[['granted','Записать явное согласие'],['revoked','Зафиксировать отказ']]:[['revoked','Зафиксировать отзыв / отказ']])){
