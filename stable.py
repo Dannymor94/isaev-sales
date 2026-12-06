@@ -221,6 +221,8 @@ def save_preferences(bot,actor,signature,reminders):
 
 
 def save_followup(bot,actor,deal,version,text,due):
+    from audience_policy import initiative_allowed
+    if not initiative_allowed(bot):raise PermissionError('Untyped follow-up disabled in audience pilot')
     if not isinstance(text,str) or not text.strip() or len(text)>3000 or not isinstance(due,str) or len(due)!=16:
         raise ValueError('Invalid draft')
     stamp=datetime.fromisoformat(due)
@@ -243,6 +245,8 @@ def save_followup(bot,actor,deal,version,text,due):
 
 def finish_followup(bot,actor,deal,version,kind):
     if kind not in ('sent_recorded','cancelled'):raise ValueError('Invalid draft action')
+    from audience_policy import initiative_allowed
+    if kind=='sent_recorded' and not initiative_allowed(bot):raise PermissionError('Untyped follow-up disabled in audience pilot')
     with bot.db:
         row=bot.db.execute('SELECT version,stage FROM deals WHERE id=?',(deal,)).fetchone()
         if not row or row[0]!=version or (kind=='sent_recorded' and row[1] in ('won','lost')):
