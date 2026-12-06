@@ -116,10 +116,9 @@ class Bot:
                     self.send(cid,'Клиент отказался от контакта. Отправка запрещена.',**reply_args);return
                 if outbound_unresolved(self,target):
                     self.send(cid,'Предыдущая отправка требует проверки руководителем. Не повторяйте сообщение.',**reply_args);return
-                if getattr(self,'audience_offline_enabled',False) is True:
-                    from audience_policy import initiative_allowed
-                    if not initiative_allowed(self):
-                        self.send(cid,'В пилоте инициативная отправка отключена. Ответьте на текущее входящее сообщение клиента.',**reply_args);return
+                from audience_policy import initiative_allowed
+                if not initiative_allowed(self):
+                    self.send(cid,'В пилоте инициативная отправка отключена. Ответьте на текущее входящее сообщение клиента.',**reply_args);return
                 if owner[0] is None:
                     with self.db:claim(self.db,target,uid,self.admins,self.supervisors)
                 remember_context(self.db,n,target,cid,mid,'out')
@@ -142,10 +141,9 @@ class Bot:
                 self.send(cid,'Клиент отказался от контакта. Отправка запрещена.',**reply_args);return
             if outbound_unresolved(self,client):
                 self.send(cid,'Предыдущая отправка требует проверки руководителем. Не повторяйте сообщение.',**reply_args);return
-            if getattr(self,'audience_offline_enabled',False) is True:
-                from audience_policy import service_reply_allowed
-                if not service_reply_allowed(self,client,cid,thread,ref):
-                    self.send(cid,'В пилоте доступен только ответ на текущее входящее сообщение клиента.',**reply_args);return
+            from audience_policy import service_reply_allowed
+            if not service_reply_allowed(self,client,cid,thread,ref):
+                self.send(cid,'В пилоте доступен только ответ на текущее входящее сообщение клиента.',**reply_args);return
             if owner[0] is None:
                 with self.db: claim(self.db,client,uid,self.admins,self.supervisors)
             remember_context(self.db,n,client,cid,mid,'out')
