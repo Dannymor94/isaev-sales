@@ -10,7 +10,7 @@ from audience_evidence import prospect
 DIRECT={
     'prospects':'target_id','prospect_events':'target_id','audience_attribution':'target_id',
     'audience_onboarding_evidence':'target_id','audience_participation':'target_id',
-    'audience_consent_events':'target_id','invitations':'target_id',
+    'audience_participation_retractions':'target_id','audience_consent_events':'target_id','invitations':'target_id',
     'clients':'id','profiles':'client_id','client_topics':'client_id',
     'topic_cards':'client_id','topic_card_pins':'client_id','ownership_events':'client_id',
     'client_notes':'client_id','scoped_routes':'client_id','deals':'client_id',
