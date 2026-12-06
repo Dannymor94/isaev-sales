@@ -564,6 +564,38 @@ function renderAudience(data){
     card.append(el('p','Подтверждённые туры: '+(d.tours.map(x=>x.label).join(', ')||'Нет подтверждения'),'sub'));
     card.append(el('p','Разрешение на контакт: '+({unknown:'Не получено',granted:'Подтверждено',declined:'Отказ'}[d.legacy_permission]||'Не определено'),'sub'));
     card.append(el('p',d.eligible_for_review?'Допустима только дальнейшая проверка; отправка запрещена.':'Рекламная отправка запрещена.','sub'));
+    const evidenceForm=el('details',undefined,'task');evidenceForm.append(el('summary','Участие и согласия'));
+    evidenceForm.append(el('p','Только тестовые основания. Фиксация участия не даёт разрешения на рекламу.','sub'));
+    if(d.consent!=='blocked'&&data.tours.length){
+      const available=data.tours.filter(t=>!d.tours.some(x=>x.id===t.id));
+      if(available.length){
+        const tourLabel=el('label','Тур для подтверждения #'+d.target_id),tourSelect=el('select');
+        for(const t of available){const option=el('option',t.label);option.value=t.id;tourSelect.append(option);}
+        tourLabel.append(tourSelect);evidenceForm.append(tourLabel);
+        const ref=field(evidenceForm,'Основание участия #'+d.target_id);ref.maxLength=80;
+        const verify=el('label','Основание участия проверено'),checked=el('input');checked.type='checkbox';checked.setAttribute('aria-label','Проверено участие #'+d.target_id);verify.prepend(checked);evidenceForm.append(verify);
+        actionButton(evidenceForm,'Подтвердить участие #'+d.target_id,()=>{
+          if(!checked.checked||!ref.value.trim()){status.textContent='Укажите и подтвердите тестовое основание.';return;}
+          if(!window.confirm('Зафиксировать подтверждённое участие в туре?'))return;
+          run(async()=>{await call('audience_participation_confirm',{target_id:d.target_id,tour_id:tourSelect.value,evidence_ref:ref.value,verified:true});await load();});
+        });
+      }
+    }
+    if(Number.isInteger(d.consent_version)&&d.consent_decision!=='revoked'){
+      const consentLabel=el('label','Действие с согласием #'+d.target_id),decision=el('select');
+      for(const [id,title] of (d.consent_decision==='unknown'&&d.consent!=='blocked'?[['granted','Записать явное согласие'],['revoked','Зафиксировать отказ']]:[['revoked','Зафиксировать отзыв / отказ']])){
+        const o=el('option',title);o.value=id;decision.append(o);
+      }
+      consentLabel.append(decision);evidenceForm.append(consentLabel);
+      const ref=field(evidenceForm,'Основание согласия #'+d.target_id);ref.maxLength=80;
+      const verify=el('label','Основание согласия проверено'),checked=el('input');checked.type='checkbox';checked.setAttribute('aria-label','Проверено согласие #'+d.target_id);verify.prepend(checked);evidenceForm.append(verify);
+      actionButton(evidenceForm,'Зафиксировать согласие #'+d.target_id,()=>{
+        if(!checked.checked||!ref.value.trim()){status.textContent='Укажите и подтвердите тестовое основание.';return;}
+        if(!window.confirm(decision.value==='revoked'?'Зафиксировать окончательный отказ от маркетинга в пилоте?':'Зафиксировать отдельное согласие на маркетинг туров?'))return;
+        run(async()=>{await call('audience_consent_record',{target_id:d.target_id,purpose:'tour_marketing',decision:decision.value,version:d.consent_version,evidence_ref:ref.value,verified:true});await load();});
+      });
+    }else if(d.consent_decision==='revoked')evidenceForm.append(el('p','Отзыв согласия окончателен в закрытом пилоте.','sub'));
+    card.append(evidenceForm);
     if(d.linked_to_crm)actionButton(card,'Открыть профиль #'+d.target_id,()=>openClient(d.target_id));
     else card.append(el('p','Нет профиля в CRM','sub'));
     panel.append(card);
@@ -575,6 +607,9 @@ function renderAudience(data){
   const reg=el('details',undefined,'task');reg.append(el('summary','Зарегистрировать источник'));
   const sourceId=field(reg,'Код источника'),sourceLabel=field(reg,'Название источника');sourceId.maxLength=48;sourceLabel.maxLength=100;
   actionButton(reg,'Сохранить источник',()=>run(async()=>{await call('audience_source_register',{source_id:sourceId.value,label:sourceLabel.value});await load();}));panel.append(reg);
+  const tourReg=el('details',undefined,'task');tourReg.append(el('summary','Зарегистрировать тур'));
+  const tourId=field(tourReg,'Код тура'),tourLabel=field(tourReg,'Название тура');tourId.maxLength=48;tourLabel.maxLength=100;
+  actionButton(tourReg,'Сохранить тур',()=>run(async()=>{await call('audience_tour_register',{tour_id:tourId.value,label:tourLabel.value});await load();}));panel.append(tourReg);
   const imp=el('details',undefined,'task');imp.append(el('summary','Импорт аудитории · CSV'));
   imp.append(el('p','Только синтетические записи с разрешёнными тестовыми ID. Предпросмотр ничего не записывает.','sub'));
   const mode=el('select');mode.setAttribute('aria-label','Режим импорта аудитории');
