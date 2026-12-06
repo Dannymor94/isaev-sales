@@ -45,12 +45,19 @@ def event(db, iid, state, actor):
     db.execute('INSERT INTO invitation_events(invitation_id,state,actor_id) VALUES (?,?,?)',(iid,state,actor))
 
 
+def pilot_invitation_allowed(bot,target,direction):
+    if getattr(bot,'audience_offline_enabled',False) is not True:return True
+    from audience_policy import invitation_allowed
+    return invitation_allowed(bot,target,direction)
+
+
 def prepare(bot, actor, target, source, direction, permission):
     require_supervisor(bot,actor)
     if type(target) is not int or target not in bot.testers or permission is not True or not invite_allowed(bot.db,target):
         raise PermissionError('Only consenting pilot testers')
     if not isinstance(source,str) or not source.strip() or len(source)>100 or direction not in (*DIRECTIONS.values(),'general'):
         raise ValueError('Invalid source or direction')
+    if not pilot_invitation_allowed(bot,target,direction):raise PermissionError('Purpose-specific invitation consent required')
     source=source.strip()
     row=bot.db.execute('SELECT id,state FROM invitations WHERE target_id=?',(target,)).fetchone()
     if row:
@@ -66,9 +73,10 @@ def mark(bot, actor, iid, version, action):
     require_supervisor(bot,actor)
     if type(iid) is not int or type(version) is not int or action not in ('sent','declined'):
         raise ValueError('Invalid invitation operation')
-    row=bot.db.execute('SELECT target_id,state,version FROM invitations WHERE id=?',(iid,)).fetchone()
+    row=bot.db.execute('SELECT target_id,state,version,direction FROM invitations WHERE id=?',(iid,)).fetchone()
     if not row or row[0] not in bot.testers: raise PermissionError('Invitation not accessible')
     if row[2]!=version: raise ValueError('Stale invitation')
+    if action=='sent' and not pilot_invitation_allowed(bot,row[0],row[3]):raise PermissionError('Invitation consent unavailable')
     if row[1]==action: return version
     if row[1] not in ('prepared','sent') or (action=='sent' and row[1]!='prepared'):
         raise ValueError('Invalid invitation transition')
@@ -114,7 +122,7 @@ def registry(bot, actor):
         counts[state]+=1
         counts['sent_recorded']+=int(sent is not None)
         if len(records)>=500: continue
-        link=f'https://t.me/{username}?start={code}' if state in ('prepared','sent') and invite_allowed(bot.db,target) else None
+        link=f'https://t.me/{username}?start={code}' if state in ('prepared','sent') and invite_allowed(bot.db,target) and pilot_invitation_allowed(bot,target,direction) else None
         records.append(dict(id=iid,target_id=target,source=source,direction=direction,state=state,version=version,
           sent_at=sent,joined_at=joined,url=link,draft=(INVITE+'\n'+link) if link else None))
     return {'invitations':records,'counts':counts,'intro':INTRO,'limit':500}
