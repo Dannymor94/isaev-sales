@@ -209,7 +209,8 @@ def dispatch(bot, token, data):
         else:version=stable.finish_followup(bot,actor,deal,version,data.get('kind'))
         return {'version':version}
     if op=='catalog':
-        return {'products':commerce.products(bot,actor),'templates':commerce.templates(bot,actor),'preferences':stable.preferences(bot,actor)}
+        from audience_policy import enabled
+        return {'products':commerce.products(bot,actor),'templates':[] if enabled(bot) else commerce.templates(bot,actor),'preferences':stable.preferences(bot,actor)}
     if op=='kizinka_playbook':
         from audience_policy import enabled
         if enabled(bot):return {'items':[]}
@@ -241,6 +242,7 @@ def dispatch(bot, token, data):
         return {'version':version}
     if op=='invitations':
         return first_touch.registry(bot,actor)
+    if op=='invite_copy':return first_touch.copy_draft(bot,actor,data.get('id'),data.get('version'))
     if op=='invite_prepare':
         with bot.db:
             iid=first_touch.prepare(bot,actor,data.get('target_id'),data.get('source'),data.get('direction'),data.get('permission'))
