@@ -46,7 +46,6 @@ def event(db, iid, state, actor):
 
 
 def pilot_invitation_allowed(bot,target,direction):
-    if getattr(bot,'audience_offline_enabled',False) is not True:return True
     from audience_policy import invitation_allowed
     return invitation_allowed(bot,target,direction)
 
@@ -59,9 +58,9 @@ def prepare(bot, actor, target, source, direction, permission):
         raise ValueError('Invalid source or direction')
     if not pilot_invitation_allowed(bot,target,direction):raise PermissionError('Purpose-specific invitation consent required')
     source=source.strip()
-    row=bot.db.execute('SELECT id,state FROM invitations WHERE target_id=?',(target,)).fetchone()
+    row=bot.db.execute('SELECT id,state,direction FROM invitations WHERE target_id=?',(target,)).fetchone()
     if row:
-        if row[1]=='declined': raise PermissionError('Contact declined')
+        if row[1]=='declined' or not pilot_invitation_allowed(bot,target,row[2]): raise PermissionError('Contact or invitation purpose unavailable')
         return row[0]
     code=PREFIX+secrets.token_urlsafe(18)
     cur=bot.db.execute('INSERT INTO invitations(target_id,code,source,direction,actor_id) VALUES (?,?,?,?,?)',(target,code,source,direction,actor))
