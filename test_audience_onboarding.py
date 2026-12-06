@@ -65,7 +65,9 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(self.count('prospects'),0)
     def test_existing_invitation(self):
         from first_touch import prepare
+        self.bot.audience_offline_enabled=False
         with self.db:prepare(self.bot,1,2,'Synthetic','tours',True)
+        self.bot.audience_offline_enabled=True
         with self.assertRaises(ValueError):preview(self.bot,1,HEADER+ROW)
         self.assertEqual(self.count('prospects'),0)
     def test_historical_refusal(self):
