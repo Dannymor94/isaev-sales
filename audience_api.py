@@ -14,6 +14,8 @@ def dispatch_audience(bot,actor,op,data):
         return inventory(bot,actor,data.get('target_id'))
     if op=='audience_tour_register':
         return evidence.register_tour(bot,actor,data.get('tour_id'),data.get('label'))
+    if op=='audience_participation_retract':
+        return evidence.retract_participation(bot,actor,data.get('target_id'),data.get('tour_id'),data.get('evidence_ref'),data.get('verified'))
     if op=='audience_participation_confirm':
         return evidence.confirm_participation(bot,actor,data.get('target_id'),data.get('tour_id'),
                                               data.get('evidence_ref'),data.get('verified'))
