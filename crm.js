@@ -118,12 +118,14 @@ function cardFor(d,data){
     body.append(el('p',d.price_rub===null?'Стоимость не указана':'Внесено '+money(d.paid_rub)+' · остаток '+money(d.balance_rub),'sub'));
     if(d.contact_blocked)body.append(el('p','Отправка заблокирована. Только клиент может возобновить общение через /resume.','sub'));
     else{
-      if(catalogData.templates.length)renderQuickReplies(body);
+      if(!data.audience_restricted&&catalogData.templates.length)renderQuickReplies(body);
       actionButton(body,'Зафиксировать отказ от контакта',()=>{if(window.confirm('Клиент отказался от дальнейших сообщений? Черновики будут отменены.'))run(async()=>{await call('contact_stop',{client_id:d.client_id,profile_version:d.profile_version});await load();});});
     }
     if(data.supervisor&&d.topic_state==='unknown')actionButton(body,'Восстановить подтверждённую тему',()=>run(async()=>{await call('topic_recover',{client_id:d.client_id});await load();}));
     if(data.supervisor&&d.topic_state==='ready'&&d.card_state==='unknown')actionButton(body,'Восстановить подтверждённую карточку',()=>run(async()=>{await call('card_recover',{client_id:d.client_id});await load();}));
-    if(!d.contact_blocked&&(d.followup_due||!['won','lost'].includes(d.stage)))renderFollowup(body,d,data);
+    if(data.audience_restricted){
+      if(d.followup_due){const hold=el('details',undefined,'task');hold.append(el('summary','Старый черновик · отправка недоступна'));hold.append(el('p','Черновик сохранён в базе, но не доступен для отправки в пилоте.','sub'));actionButton(hold,'Отменить черновик',()=>{if(window.confirm('Отменить запланированный черновик?'))run(async()=>{await call('followup_finish',{id:d.id,version:d.version,kind:'cancelled'});await load();});});body.append(hold);}
+    }else if(!d.contact_blocked&&(d.followup_due||!['won','lost'].includes(d.stage)))renderFollowup(body,d,data);
     if(data.scenarios_enabled&&d.direction==='tours')renderScenario(body,d);
     renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
@@ -689,7 +691,7 @@ async function renderInvites(){
     row.append(el('p','#'+d.target_id+' · '+names[d.state]),el('p',d.source+' · '+labels[d.direction],'sub'));
     if(d.draft){
       const draft=el('textarea');draft.readOnly=true;draft.value=d.draft;draft.setAttribute('aria-label','Приглашение для копирования');row.append(draft);
-      const copy=el('button','Копировать');copy.type='button';copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(draft.value);status.textContent='Скопировано.';}catch{draft.focus();draft.select();status.textContent='Выделите и скопируйте текст вручную.';}});row.append(copy);
+      const copy=el('button','Копировать');copy.type='button';copy.addEventListener('click',async()=>{if(busy||stale||expired)return;let fresh=null;await run(async()=>{const current=await call('invitations');fresh=current.invitations.find(x=>x.id===d.id&&x.version===d.version&&x.draft===d.draft);if(!fresh)row.remove();});if(!fresh||stale||expired)return;try{await navigator.clipboard.writeText(fresh.draft);status.textContent='Скопировано.';}catch{draft.focus();draft.select();status.textContent='Выделите и скопируйте текст вручную.';}});row.append(copy);
       for(const [state,title] of [['sent','Отметить отправку'],['declined','Отказ']]){
         if(state==='sent'&&d.state!=='prepared')continue;
         const btn=el('button',title);btn.type='button';btn.addEventListener('click',()=>run(async()=>{await call('invite_mark',{id:d.id,version:d.version,state});await load();}));row.append(btn);
@@ -930,7 +932,7 @@ async function load(){
       prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();
     }
   }
-  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;const playbook=await call('kizinka_playbook');catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);renderKizinka(catalog,playbook,data.supervisor);if(data.scenarios_enabled&&data.supervisor){renderGraphEditor(catalog);renderScenarioAnalytics(catalog);}if(diag)renderDiagnostics(catalog,diag);
+  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;const playbook=await call('kizinka_playbook');catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);if(!data.audience_restricted)renderKizinka(catalog,playbook,data.supervisor);if(data.scenarios_enabled&&data.supervisor){renderGraphEditor(catalog);renderScenarioAnalytics(catalog);}if(diag)renderDiagnostics(catalog,diag);
     const signout=actionButton(catalog,'Завершить сеанс',()=>run(async()=>{await call('session_end');clearPrivate();showReauth();}));}
 }
 async function run(action,{refreshOnly=false}={}){
