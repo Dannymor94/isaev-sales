@@ -118,10 +118,8 @@ def refusal_epoch(db,client):
     return db.execute('SELECT COALESCE(MAX(id),0) FROM contact_restriction_events WHERE client_id=? AND blocked=1',(client,)).fetchone()[0]
 
 def scenario_permission(bot,client):
-    if getattr(bot,'audience_offline_enabled',False) is True:
-        from audience_policy import permission
-        return permission(bot,client)
-    return effective_permission(bot.db,client) or 'unknown'
+    from audience_policy import permission
+    return permission(bot,client)
 
 def attach(bot,actor,deal,expected_deal_version,graph_digest):
     if type(expected_deal_version) is not int:raise ValueError('Invalid deal version')
