@@ -107,11 +107,27 @@ def redeem(bot, uid, code):
     return True
 
 
+def copy_draft(bot,actor,iid,version):
+    require_supervisor(bot,actor)
+    if type(iid) is not int or type(version) is not int:raise ValueError('Invalid invitation version')
+    row=bot.db.execute('SELECT target_id,code,direction,state,version FROM invitations WHERE id=?',(iid,)).fetchone()
+    if not row or row[0] not in bot.testers:raise PermissionError('Invitation not accessible')
+    target,code,direction,state,current=row
+    if current!=version or state not in ('prepared','sent'):raise ValueError('Stale invitation')
+    if not invite_allowed(bot.db,target) or not pilot_invitation_allowed(bot,target,direction):
+        raise PermissionError('Invitation consent unavailable')
+    username=getattr(bot,'bot_username','')
+    if not re.fullmatch(r'[A-Za-z0-9_]{5,32}',username):raise ValueError('Bot username is unavailable')
+    return {'draft':INVITE+'\\n'+f'https://t.me/{username}?start={code}','version':current}
+
+
 def registry(bot, actor):
     require_supervisor(bot,actor)
     username=getattr(bot,'bot_username','')
     if not re.fullmatch(r'[A-Za-z0-9_]{5,32}',username):
         raise ValueError('Bot username is unavailable')
+    from audience_policy import enabled
+    restricted=enabled(bot)
     rows=bot.db.execute("""SELECT id,target_id,code,source,direction,state,version,sent_at,joined_at
       FROM invitations ORDER BY id DESC""")
     counts={'prepared':0,'sent':0,'joined':0,'declined':0,'sent_recorded':0}
@@ -123,5 +139,5 @@ def registry(bot, actor):
         if len(records)>=500: continue
         link=f'https://t.me/{username}?start={code}' if state in ('prepared','sent') and invite_allowed(bot.db,target) and pilot_invitation_allowed(bot,target,direction) else None
         records.append(dict(id=iid,target_id=target,source=source,direction=direction,state=state,version=version,
-          sent_at=sent,joined_at=joined,url=link,draft=(INVITE+'\n'+link) if link else None))
-    return {'invitations':records,'counts':counts,'intro':INTRO,'limit':500}
+          sent_at=sent,joined_at=joined,url=None if restricted else link,draft=(INVITE+'\n'+link) if link and not restricted else None,copy_available=bool(link)))
+    return {'invitations':records,'counts':counts,'intro':'' if restricted else INTRO,'restricted':restricted,'limit':500}
