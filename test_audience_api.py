@@ -46,7 +46,7 @@ class AudienceApiTests(unittest.TestCase):
         self.enable()
         self.assertTrue(self.call('list')['audience_enabled'])
         self.assertFalse(self.call('list',self.operator)['audience_enabled'])
-        for op in ('audience_catalog','audience_source_register','audience_preview','audience_apply'):
+        for op in ('audience_catalog','audience_source_register','audience_preview','audience_apply','audience_tour_register','audience_participation_confirm','audience_consent_record'):
             with self.assertRaises(PermissionError):self.call(op,self.operator)
             with self.assertRaises(PermissionError):self.call(op,'invalid')
         self.call('session_end')
@@ -87,3 +87,35 @@ class AudienceApiTests(unittest.TestCase):
         self.enable()
         for op,kw in [('audience_send',{}),('audience_preview',{'mode':'other'}),('audience_apply',{'mode':None})]:
             with self.assertRaises(ValueError):self.call(op,**kw)
+
+    def test_participation_and_consent_via_authenticated_api(self):
+        self.enable()
+        self.call('audience_tour_register',tour_id='tour_a',label='Test tour')
+        self.call('audience_participation_confirm',target_id=2,tour_id='tour_a',evidence_ref='fixture_01',verified=True)
+        row=self.call('audience_catalog')['items'][0]
+        self.assertEqual(row['tours'],[{'id':'tour_a','label':'Test tour'}])
+        self.assertEqual((row['consent_decision'],row['consent_version']),('unknown',0))
+        kw=dict(target_id=2,purpose='tour_marketing',decision='granted',version=0,evidence_ref='fixture_02',verified=True)
+        self.call('audience_consent_record',**kw)
+        with self.assertRaises(ValueError):self.call('audience_consent_record',**kw)
+        row=self.call('audience_catalog')['items'][0]
+        self.assertEqual((row['consent_decision'],row['consent_version']),('granted',1))
+        self.assertFalse(row['eligible_for_review'])
+        self.assertFalse(row['send_authorized'])
+        self.call('audience_consent_record',**dict(kw,decision='revoked',version=1))
+        row=self.call('audience_catalog')['items'][0]
+        self.assertEqual((row['consent_decision'],row['consent_version']),('revoked',2))
+        self.assertEqual(row['legacy_permission'],'unknown')
+        with self.assertRaises(PermissionError):self.call('audience_consent_record',**dict(kw,version=2))
+    def test_evidence_review_required_and_blocked_contact_can_revoke(self):
+        from prospects import update
+        self.enable()
+        self.call('audience_tour_register',tour_id='tour_a',label='Test tour')
+        kw=dict(target_id=2,purpose='tour_marketing',decision='granted',version=0,evidence_ref='fixture_01',verified=False)
+        with self.assertRaises(PermissionError):self.call('audience_consent_record',**kw)
+        with self.assertRaises(PermissionError):self.call('audience_participation_confirm',target_id=2,tour_id='tour_a',evidence_ref='fixture_01',verified=False)
+        update(self.bot,1,dict(target_id=2,version=0,kind='declined',note='Synthetic refusal'))
+        with self.assertRaises(PermissionError):self.call('audience_consent_record',**dict(kw,verified=True))
+        self.call('audience_consent_record',**dict(kw,decision='revoked',verified=True))
+        row=self.call('audience_catalog')['items'][0]
+        self.assertEqual((row['consent'],row['consent_decision'],row['consent_version']),('blocked','revoked',1))
