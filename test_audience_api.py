@@ -46,7 +46,7 @@ class AudienceApiTests(unittest.TestCase):
         self.enable()
         self.assertTrue(self.call('list')['audience_enabled'])
         self.assertFalse(self.call('list',self.operator)['audience_enabled'])
-        for op in ('audience_catalog','audience_source_register','audience_preview','audience_apply','audience_tour_register','audience_participation_confirm','audience_consent_record','audience_lifecycle_inventory'):
+        for op in ('audience_catalog','audience_source_register','audience_preview','audience_apply','audience_tour_register','audience_participation_confirm','audience_consent_record','audience_lifecycle_inventory','audience_participation_retract'):
             with self.assertRaises(PermissionError):self.call(op,self.operator)
             with self.assertRaises(PermissionError):self.call(op,'invalid')
         self.call('session_end')
@@ -137,3 +137,24 @@ class AudienceApiTests(unittest.TestCase):
         self.assertEqual(before,self.db.total_changes)
         with self.assertRaises(PermissionError):self.call('audience_lifecycle_inventory',target_id=99)
         with self.assertRaises(ValueError):self.call('audience_lifecycle_inventory',target_id=3)
+
+    def test_participation_retraction_is_terminal_and_excluded_from_filter(self):
+        self.enable()
+        self.call('audience_tour_register',tour_id='tour_a',label='Test tour')
+        self.call('audience_participation_confirm',target_id=2,tour_id='tour_a',evidence_ref='fixture_01',verified=True)
+        kw=dict(target_id=2,tour_id='tour_a',evidence_ref='fixture_retract',verified=True)
+        with self.assertRaises(PermissionError):self.call('audience_participation_retract',**dict(kw,verified=False))
+        self.assertFalse(self.call('audience_participation_retract',**kw)['replayed'])
+        self.assertTrue(self.call('audience_participation_retract',**kw)['replayed'])
+        with self.assertRaises(ValueError):self.call('audience_participation_retract',**dict(kw,evidence_ref='other'))
+        with self.assertRaises(ValueError):self.call('audience_participation_confirm',target_id=2,tour_id='tour_a',evidence_ref='fixture_01',verified=True)
+        self.assertEqual(self.call('audience_catalog',tour='tour_a')['total'],0)
+        row=self.call('audience_catalog')['items'][0]
+        self.assertEqual(row['tours'],[])
+        self.assertEqual(row['retracted_tour_ids'],['tour_a'])
+        self.assertEqual(row['consent_decision'],'unknown')
+        report=self.call('audience_lifecycle_inventory',target_id=2)
+        self.assertEqual(report['counts']['audience_participation'],1)
+        self.assertEqual(report['counts']['audience_participation_retractions'],1)
+        with self.assertRaises(sqlite3.IntegrityError):
+            with self.db:self.db.execute('DELETE FROM audience_participation_retractions')
