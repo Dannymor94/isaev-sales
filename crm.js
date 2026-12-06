@@ -37,6 +37,8 @@ const catalog=document.getElementById('catalog');
 const money=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:0}).format(n);
 const firstTouch=document.getElementById('first-touch');
 const prospectPage=document.getElementById('prospects');
+const audiencePanel=document.getElementById('audience-panel');
+let audienceFilter={search:'',source:null,tour:null,consent:null,offset:0};
 let prospectSearch='',prospectOffset=0;
 const clientProfile=document.getElementById('client-profile');
 let selectedClient=null,clientSearch='',clientOffset=0,clientDealOffset=0,clientHistoryOffset=0;
@@ -116,12 +118,14 @@ function cardFor(d,data){
     body.append(el('p',d.price_rub===null?'Стоимость не указана':'Внесено '+money(d.paid_rub)+' · остаток '+money(d.balance_rub),'sub'));
     if(d.contact_blocked)body.append(el('p','Отправка заблокирована. Только клиент может возобновить общение через /resume.','sub'));
     else{
-      if(catalogData.templates.length)renderQuickReplies(body);
+      if(!data.audience_restricted&&catalogData.templates.length)renderQuickReplies(body);
       actionButton(body,'Зафиксировать отказ от контакта',()=>{if(window.confirm('Клиент отказался от дальнейших сообщений? Черновики будут отменены.'))run(async()=>{await call('contact_stop',{client_id:d.client_id,profile_version:d.profile_version});await load();});});
     }
     if(data.supervisor&&d.topic_state==='unknown')actionButton(body,'Восстановить подтверждённую тему',()=>run(async()=>{await call('topic_recover',{client_id:d.client_id});await load();}));
     if(data.supervisor&&d.topic_state==='ready'&&d.card_state==='unknown')actionButton(body,'Восстановить подтверждённую карточку',()=>run(async()=>{await call('card_recover',{client_id:d.client_id});await load();}));
-    if(!d.contact_blocked&&(d.followup_due||!['won','lost'].includes(d.stage)))renderFollowup(body,d,data);
+    if(data.audience_restricted){
+      if(d.followup_due){const hold=el('details',undefined,'task');hold.append(el('summary','Старый черновик · отправка недоступна'));hold.append(el('p','Черновик сохранён в базе, но не доступен для отправки в пилоте.','sub'));actionButton(hold,'Отменить черновик',()=>{if(window.confirm('Отменить запланированный черновик?'))run(async()=>{await call('followup_finish',{id:d.id,version:d.version,kind:'cancelled'});await load();});});body.append(hold);}
+    }else if(!d.contact_blocked&&(d.followup_due||!['won','lost'].includes(d.stage)))renderFollowup(body,d,data);
     if(data.scenarios_enabled&&d.direction==='tours')renderScenario(body,d);
     renderCommerce(body,d,data);
     const closed=['won','lost'].includes(d.stage);
@@ -534,6 +538,137 @@ function renderProspects(data){
   if(data.offset+data.items.length<data.total)actionButton(panel,'Следующие',()=>{prospectOffset=data.offset+data.limit;run(load);});
   prospectPage.append(panel);
 }
+function renderAudience(data){
+  audiencePanel.replaceChildren();audiencePanel.hidden=false;
+  const panel=el('details',undefined,'panel');panel.open=true;panel.append(el('summary','Аудитория · '+data.total));
+  panel.append(el('p','Закрытый тестовый каталог. Источник, участие и разрешение на коммуникацию учитываются раздельно. Отправка сообщений недоступна.','sub'));
+  const filters=el('div',undefined,'audience-filters');
+  const q=field(filters,'Поиск в аудитории','search',audienceFilter.search);q.maxLength=120;
+  function filter(title,options,value){
+    const l=el('label',title),select=el('select');const all=el('option','Все');all.value='';select.append(all);
+    for(const item of options){const o=el('option',item.label);o.value=item.id;select.append(o);}
+    select.value=value||'';l.append(select);filters.append(l);return select;
+  }
+  const sources=filter('Источник аудитории',data.sources,audienceFilter.source);
+  const tours=filter('Подтверждённый тур',data.tours,audienceFilter.tour);
+  const consentLabels={unknown:'Не получено',granted:'Подтверждено',revoked:'Отозвано',blocked:'Контакт прекращён'};
+  const consent=filter('Согласие на маркетинг',Object.entries(consentLabels).map(([id,label])=>({id,label})),audienceFilter.consent);
+  panel.append(filters);
+  const actions=el('div',undefined,'actions');panel.append(actions);
+  actionButton(actions,'Найти в аудитории',()=>{audienceFilter={search:q.value,source:sources.value||null,tour:tours.value||null,consent:consent.value||null,offset:0};run(load);});
+  actionButton(actions,'Сбросить аудиторию',()=>{audienceFilter={search:'',source:null,tour:null,consent:null,offset:0};run(load);});
+  for(const d of data.items){
+    const card=el('details',undefined,'audience-entry');
+    card.append(el('summary',d.name+' · #'+d.target_id));
+    const mark=el('span',consentLabels[d.consent]||'Не определено','audience-state');mark.dataset.consent=d.consent;card.append(mark);
+    card.append(el('p','Первичный источник: '+(d.legacy_source||'Не указан'),'sub'));
+    card.append(el('p','Источники: '+(d.sources.map(x=>x.label).join(', ')||'Не указаны'),'sub'));
+    card.append(el('p','Подтверждённые туры: '+(d.tours.map(x=>x.label).join(', ')||'Нет подтверждения'),'sub'));
+    card.append(el('p','Разрешение на контакт: '+({unknown:'Не получено',granted:'Подтверждено',declined:'Отказ'}[d.legacy_permission]||'Не определено'),'sub'));
+    card.append(el('p',d.eligible_for_review?'Допустима только дальнейшая проверка; отправка запрещена.':'Рекламная отправка запрещена.','sub'));
+    const evidenceForm=el('details',undefined,'task');evidenceForm.append(el('summary','Участие и согласия'));
+    evidenceForm.append(el('p','Только тестовые основания. Фиксация участия не даёт разрешения на рекламу.','sub'));
+    if(d.consent!=='blocked'&&data.tours.length){
+      const available=data.tours.filter(t=>!d.tours.some(x=>x.id===t.id)&&!(d.retracted_tour_ids||[]).includes(t.id));
+      if(available.length){
+        const tourLabel=el('label','Тур для подтверждения #'+d.target_id),tourSelect=el('select');tourSelect.setAttribute('aria-label','Тур для подтверждения #'+d.target_id);
+        for(const t of available){const option=el('option',t.label);option.value=t.id;tourSelect.append(option);}
+        tourLabel.append(tourSelect);evidenceForm.append(tourLabel);
+        const ref=field(evidenceForm,'Основание участия #'+d.target_id);ref.maxLength=80;
+        const verify=el('label','Основание участия проверено'),checked=el('input');checked.type='checkbox';checked.setAttribute('aria-label','Проверено участие #'+d.target_id);verify.prepend(checked);evidenceForm.append(verify);
+        actionButton(evidenceForm,'Подтвердить участие #'+d.target_id,()=>{
+          if(!checked.checked||!ref.value.trim()){status.textContent='Укажите и подтвердите тестовое основание.';return;}
+          if(!window.confirm('Зафиксировать подтверждённое участие в туре?'))return;
+          run(async()=>{await call('audience_participation_confirm',{target_id:d.target_id,tour_id:tourSelect.value,evidence_ref:ref.value,verified:true});await load();});
+        });
+      }
+    }
+    if(d.tours.length){
+      const correction=el('details',undefined,'task');correction.append(el('summary','Исправить ошибочное участие'));
+      const label=el('label','Тур для отмены #'+d.target_id),select=el('select');select.setAttribute('aria-label','Тур для отмены #'+d.target_id);
+      for(const t of d.tours){const o=el('option',t.label);o.value=t.id;select.append(o);}
+      label.append(select);correction.append(label);
+      const ref=field(correction,'Основание исправления #'+d.target_id);ref.maxLength=80;
+      actionButton(correction,'Отменить подтверждение #'+d.target_id,()=>{
+        if(!ref.value.trim()){status.textContent='Укажите тестовое основание исправления.';return;}
+        if(!window.confirm('Подтвердить исправление? Участие исключается из каталога, запись остаётся в журнале.'))return;
+        run(async()=>{await call('audience_participation_retract',{target_id:d.target_id,tour_id:select.value,evidence_ref:ref.value,verified:true});await load();});
+      });evidenceForm.append(correction);
+    }
+    if((d.retracted_tour_ids||[]).length)evidenceForm.append(el('p','Отменённых подтверждений: '+d.retracted_tour_ids.length,'sub'));
+    if(Number.isInteger(d.consent_version)&&d.consent_decision!=='revoked'){
+      const consentLabel=el('label','Действие с согласием #'+d.target_id),decision=el('select');decision.setAttribute('aria-label','Действие с согласием #'+d.target_id);
+      for(const [id,title] of (d.consent_decision==='unknown'&&d.consent!=='blocked'?[['granted','Записать явное согласие'],['revoked','Зафиксировать отказ']]:[['revoked','Зафиксировать отзыв / отказ']])){
+        const o=el('option',title);o.value=id;decision.append(o);
+      }
+      consentLabel.append(decision);evidenceForm.append(consentLabel);
+      const ref=field(evidenceForm,'Основание согласия #'+d.target_id);ref.maxLength=80;
+      const verify=el('label','Основание согласия проверено'),checked=el('input');checked.type='checkbox';checked.setAttribute('aria-label','Проверено согласие #'+d.target_id);verify.prepend(checked);evidenceForm.append(verify);
+      actionButton(evidenceForm,'Зафиксировать согласие #'+d.target_id,()=>{
+        if(!checked.checked||!ref.value.trim()){status.textContent='Укажите и подтвердите тестовое основание.';return;}
+        if(!window.confirm(decision.value==='revoked'?'Зафиксировать окончательный отказ от маркетинга в пилоте?':'Зафиксировать отдельное согласие на маркетинг туров?'))return;
+        run(async()=>{await call('audience_consent_record',{target_id:d.target_id,purpose:'tour_marketing',decision:decision.value,version:d.consent_version,evidence_ref:ref.value,verified:true});await load();});
+      });
+    }else if(d.consent_decision==='revoked')evidenceForm.append(el('p','Отзыв согласия окончателен в закрытом пилоте.','sub'));
+    card.append(evidenceForm);
+    const lifecycle=el('details',undefined,'task');lifecycle.append(el('summary','Проверка связанных данных'));
+    lifecycle.append(el('p','Диагностика перед исправлением или удалением. Не удаляет записи. Внешние копии и резервные архивы требуют отдельной проверки.','sub'));
+    const inventoryResult=el('div');
+    actionButton(lifecycle,'Проверить связанные данные #'+d.target_id,()=>run(async()=>{
+      const report=await call('audience_lifecycle_inventory',{target_id:d.target_id});
+      inventoryResult.replaceChildren();
+      inventoryResult.append(el('p','Обнаруженные связи в базе. Это неполный инвентаризационный отчёт.','sub'));
+      const groups={prospects:'Контакты',prospect_events:'История контакта',audience_attribution:'Источники',audience_onboarding_evidence:'Основания импорта',audience_participation:'Участие',audience_consent_events:'Согласия',deals:'Сделки',payment_entries:'Платежи',client_notes:'Заметки',outbox:'Связанные отправки',shared_batches:'Пакеты импорта'};
+      for(const [key,label] of Object.entries(groups))inventoryResult.append(el('p',label+': '+(report.counts[key]??0)));
+      const more=el('details');more.append(el('summary','Технические связи'));
+      for(const [key,value] of Object.entries(report.counts))if(!Object.hasOwn(groups,key)&&value>0)more.append(el('p',key+': '+value,'sub'));
+      inventoryResult.append(more,el('p','Удаление не разрешено. Требуется отдельное решение по хранению и внешним копиям.','sub'));
+    }));
+    lifecycle.append(inventoryResult);card.append(lifecycle);
+    if(d.linked_to_crm)actionButton(card,'Открыть профиль #'+d.target_id,()=>openClient(d.target_id));
+    else card.append(el('p','Нет профиля в CRM','sub'));
+    panel.append(card);
+  }
+  if(!data.items.length)panel.append(el('p','Контакты не найдены.','empty'));
+  const pager=el('div',undefined,'actions');panel.append(pager);
+  if(data.offset>0)actionButton(pager,'Предыдущие контакты аудитории',()=>{audienceFilter.offset=Math.max(0,data.offset-data.limit);run(load);});
+  if(data.offset+data.items.length<data.total)actionButton(pager,'Следующие контакты аудитории',()=>{audienceFilter.offset=data.offset+data.limit;run(load);});
+  const reg=el('details',undefined,'task');reg.append(el('summary','Зарегистрировать источник'));
+  const sourceId=field(reg,'Код источника'),sourceLabel=field(reg,'Название источника');sourceId.maxLength=48;sourceLabel.maxLength=100;
+  actionButton(reg,'Сохранить источник',()=>run(async()=>{await call('audience_source_register',{source_id:sourceId.value,label:sourceLabel.value});await load();}));panel.append(reg);
+  const tourReg=el('details',undefined,'task');tourReg.append(el('summary','Зарегистрировать тур'));
+  const tourId=field(tourReg,'Код тура'),tourLabel=field(tourReg,'Название тура');tourId.maxLength=48;tourLabel.maxLength=100;
+  actionButton(tourReg,'Сохранить тур',()=>run(async()=>{await call('audience_tour_register',{tour_id:tourId.value,label:tourLabel.value});await load();}));panel.append(tourReg);
+  const imp=el('details',undefined,'task');imp.append(el('summary','Импорт аудитории · CSV'));
+  imp.append(el('p','Только синтетические записи с разрешёнными тестовыми ID. Предпросмотр ничего не записывает.','sub'));
+  const mode=el('select');mode.setAttribute('aria-label','Режим импорта аудитории');
+  for(const [id,title] of [['existing','Привязать источники существующих контактов'],['new','Зарегистрировать новые контакты']]){const o=el('option',title);o.value=id;mode.append(o);}
+  imp.append(mode);
+  const hint=el('p','','sub');imp.append(hint);
+  const csv=el('textarea');csv.setAttribute('aria-label','CSV аудитории');csv.maxLength=32000;imp.append(csv);
+  const result=el('div');let prepared=null;
+  function invalidate(){prepared=null;result.replaceChildren();hint.textContent=mode.value==='existing'?'Заголовок: target_id,source_id':'Заголовок: target_id,name,source_id,direction,evidence_ref';csv.placeholder=mode.value==='existing'?'target_id,source_id':'target_id,name,source_id,direction,evidence_ref';}
+  invalidate();mode.addEventListener('change',invalidate);csv.addEventListener('input',invalidate);
+  actionButton(imp,'Проверить CSV',()=>run(async()=>{
+    invalidate();const raw=csv.value;const chosen=mode.value;
+    const p=await call('audience_preview',{mode:chosen,csv:raw});
+    if(typeof p.fingerprint!=='string')throw Error('Предпросмотр не подтверждён.');
+    const random=new Uint8Array(16);crypto.getRandomValues(random);
+    const batch='ui_'+Array.from(random,n=>n.toString(16).padStart(2,'0')).join('');
+    prepared={mode:chosen,csv:raw,fingerprint:p.fingerprint,batch_id:batch};
+    result.append(el('p','Предпросмотр получен. Проверьте количество записей.','sub'));
+    for(const [key,title] of [['rows','Строк'],['new','Новых связей'],['existing','Уже существует']]){
+      if(typeof p[key]==='number')result.append(el('p',title+': '+p[key]));
+    }
+    const commit=actionButton(result,'Подтвердить импорт',()=>{
+      if(!prepared||prepared.csv!==csv.value||prepared.mode!==mode.value)return;
+      if(!window.confirm('Сохранить проверенный тестовый пакет?'))return;
+      const request=prepared;run(async()=>{await call('audience_apply',request);prepared=null;audienceFilter.offset=0;await load();});
+    });commit.className='primary';
+  }));
+  imp.append(result);panel.append(imp);audiencePanel.append(panel);
+}
+
 async function renderInvites(){
   const data=await call('invitations');
   firstTouch.replaceChildren();
@@ -541,11 +676,11 @@ async function renderInvites(){
   panel.open=true;panel.append(el('summary','Первые касания · '+data.counts.joined+' перешли в бот'));
   panel.append(el('p','Только согласившиеся тестовые аккаунты. Отправка вручную из личного Telegram.','sub'));
   panel.append(el('p','Подготовлено: '+data.counts.prepared+' · Отмечено отправленными: '+data.counts.sent_recorded+' · Отказ: '+data.counts.declined,'sub'));
-  const intro=el('textarea');intro.readOnly=true;intro.value=data.intro;intro.setAttribute('aria-label','Текст знакомства');panel.append(intro);
+  if(!data.restricted){const intro=el('textarea');intro.readOnly=true;intro.value=data.intro;intro.setAttribute('aria-label','Текст знакомства');panel.append(intro);}else panel.append(el('p','В пилоте текст приглашения доступен только после проверки согласия конкретного контакта.','sub'));
   const target=el('input');target.inputMode='numeric';target.placeholder='Telegram ID тестера';target.setAttribute('aria-label','Telegram ID тестера');
   const source=el('input');source.placeholder='Источник, например TEST: старый тур';source.maxLength=100;source.setAttribute('aria-label','Источник');
   const dir=el('select');dir.setAttribute('aria-label','Направление приглашения');
-  for(const key of ['general','tours','consultations','books','yoga']){const o=el('option',labels[key]);o.value=key;dir.append(o);}
+  for(const key of (data.restricted?['tours']:['general','tours','consultations','books','yoga'])){const o=el('option',labels[key]);o.value=key;dir.append(o);}
   const consent=el('input');consent.type='checkbox';const consentLabel=el('label','Тестер согласился на приглашение ');consentLabel.append(consent);
   const create=el('button','Подготовить приглашение');create.type='button';
   create.addEventListener('click',()=>{const id=Number(target.value);if(!Number.isSafeInteger(id)||id<=0||!source.value.trim()||!consent.checked){status.textContent='Укажите ID, источник и подтвердите согласие тестера.';return;}run(async()=>{await call('invite_prepare',{target_id:id,source:source.value,direction:dir.value,permission:true});await load();});});
@@ -554,9 +689,16 @@ async function renderInvites(){
     const row=el('article',undefined,'task');
     const names={prepared:'Подготовлено',sent:'Отправлено вручную',joined:'Перешёл в бот',declined:'Отказ'};
     row.append(el('p','#'+d.target_id+' · '+names[d.state]),el('p',d.source+' · '+labels[d.direction],'sub'));
-    if(d.draft){
-      const draft=el('textarea');draft.readOnly=true;draft.value=d.draft;draft.setAttribute('aria-label','Приглашение для копирования');row.append(draft);
-      const copy=el('button','Копировать');copy.type='button';copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(draft.value);status.textContent='Скопировано.';}catch{draft.focus();draft.select();status.textContent='Выделите и скопируйте текст вручную.';}});row.append(copy);
+    if(d.draft||d.copy_available){
+      if(d.draft&&!data.restricted){const draft=el('textarea');draft.readOnly=true;draft.value=d.draft;draft.setAttribute('aria-label','Приглашение для копирования');row.append(draft);}
+      actionButton(row,'Копировать',async()=>{
+        if(busy||stale||expired)return;
+        let fresh=null;
+        await run(async()=>{fresh=await call('invite_copy',{id:d.id,version:d.version});});
+        if(!fresh?.draft||stale||expired)return;
+        try{await navigator.clipboard.writeText(fresh.draft);status.textContent='Скопировано.';}
+        catch{const draft=el('textarea');draft.readOnly=true;draft.value=fresh.draft;draft.setAttribute('aria-label','Проверенное приглашение');row.append(draft);draft.focus();draft.select();status.textContent='Скопируйте выделенный текст.';}
+      });
       for(const [state,title] of [['sent','Отметить отправку'],['declined','Отказ']]){
         if(state==='sent'&&d.state!=='prepared')continue;
         const btn=el('button',title);btn.type='button';btn.addEventListener('click',()=>run(async()=>{await call('invite_mark',{id:d.id,version:d.version,state});await load();}));row.append(btn);
@@ -760,8 +902,8 @@ function renderRecovery(){
   const b=actionButton(recovery,'Удалить временные черновики',()=>{recovered=[];renderRecovery();});b.dataset.safe='true';
 }
 function clearPrivate(){
-  for(const id of ['home','dialogs','contact-list','deals','summary','prospects','client-profile','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();
-  count.textContent='';catalogData={products:[],templates:[],preferences:{}};recovered=[];renderRecovery();
+  for(const id of ['home','dialogs','contact-list','deals','summary','audience-panel','prospects','client-profile','first-touch','catalog','incidents'])document.getElementById(id).replaceChildren();
+  audiencePanel.hidden=true;audienceFilter={search:'',source:null,tour:null,consent:null,offset:0};count.textContent='';catalogData={products:[],templates:[],preferences:{}};recovered=[];renderRecovery();
 }
 function lockControls(){
   for(const x of document.querySelectorAll('button,input,select,textarea')){
@@ -787,15 +929,17 @@ async function load(){
     const directory=document.getElementById('contact-list');
     if(selectedClient!==null){
       const detail=await call('client_detail',{client_id:selectedClient,deal_offset:clientDealOffset,history_offset:clientHistoryOffset});
-      directory.hidden=true;prospectPage.hidden=true;firstTouch.hidden=true;renderClientProfile(detail);
+      directory.hidden=true;audiencePanel.hidden=true;audiencePanel.replaceChildren();prospectPage.hidden=true;firstTouch.hidden=true;renderClientProfile(detail);
     }else{
       const clients=await call('client_directory',{search:clientSearch,offset:clientOffset});
       const pre=data.supervisor?await call('prospects',{search:prospectSearch,offset:prospectOffset}):null;
+      const aud=data.supervisor&&data.audience_enabled?await call('audience_catalog',audienceFilter):null;
+      audiencePanel.hidden=!aud;audiencePanel.replaceChildren();if(aud)renderAudience(aud);
       clientProfile.hidden=true;clientProfile.replaceChildren();directory.hidden=false;renderDirectory(clients);
       prospectPage.hidden=!pre;prospectPage.replaceChildren();if(pre)renderProspects(pre);firstTouch.hidden=!data.supervisor;firstTouch.replaceChildren();if(data.supervisor)await renderInvites();
     }
   }
-  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;const playbook=await call('kizinka_playbook');catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);renderKizinka(catalog,playbook,data.supervisor);if(data.scenarios_enabled&&data.supervisor){renderGraphEditor(catalog);renderScenarioAnalytics(catalog);}if(diag)renderDiagnostics(catalog,diag);
+  else if(requested==='more'){const incidentData=data.supervisor?await call('incidents'):null;const diag=data.supervisor?await call('diagnostics'):null;const templateAdmin=data.supervisor?await call('templates_admin'):null;const playbook=await call('kizinka_playbook');catalogData=await call('catalog');incidentsPage.replaceChildren();incidentsPage.hidden=true;if(incidentData)renderIncidents(incidentData);renderCatalog(data);renderPreferences(catalog,catalogData.preferences||{});if(templateAdmin)renderTemplateEditor(catalog,templateAdmin.items);if(!data.audience_restricted)renderKizinka(catalog,playbook,data.supervisor);if(data.scenarios_enabled&&data.supervisor){renderGraphEditor(catalog);renderScenarioAnalytics(catalog);}if(diag)renderDiagnostics(catalog,diag);
     const signout=actionButton(catalog,'Завершить сеанс',()=>run(async()=>{await call('session_end');clearPrivate();showReauth();}));}
 }
 async function run(action,{refreshOnly=false}={}){

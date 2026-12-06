@@ -117,12 +117,16 @@ def scope(bot,actor,deal):
 def refusal_epoch(db,client):
     return db.execute('SELECT COALESCE(MAX(id),0) FROM contact_restriction_events WHERE client_id=? AND blocked=1',(client,)).fetchone()[0]
 
+def scenario_permission(bot,client):
+    from audience_policy import permission
+    return permission(bot,client)
+
 def attach(bot,actor,deal,expected_deal_version,graph_digest):
     if type(expected_deal_version) is not int:raise ValueError('Invalid deal version')
     with transaction(bot.db):
         client,row=scope(bot,actor,deal)
         if row[2]!=expected_deal_version or row[1] in ('won','lost'):raise ValueError('Stale or closed deal')
-        if contact_blocked(bot.db,client) or effective_permission(bot.db,client)!='granted':raise PermissionError('Explicit prospect consent required')
+        if contact_blocked(bot.db,client) or scenario_permission(bot,client)!='granted':raise PermissionError('Explicit prospect consent required')
         if outbound_unresolved(bot,client):raise ValueError('Unresolved delivery')
         graph=graph_for(bot.db,graph_digest)
         latest=bot.db.execute("SELECT digest FROM scenario_graphs WHERE graph_id=? AND status='published' ORDER BY version DESC LIMIT 1",(graph.id,)).fetchone()
@@ -139,7 +143,7 @@ def snapshot(bot,actor,deal,event,source_update=None):
     if not instance or instance[0]!=client:raise ValueError('Scenario unavailable')
     graph=graph_for(db,instance[1])
     epoch=refusal_epoch(db,client)
-    permission=effective_permission(db,client) or 'unknown'
+    permission=scenario_permission(bot,client)
     blocked=contact_blocked(db,client) or epoch>instance[4]
     unresolved=outbound_unresolved(bot,client)
     latest=db.execute("""SELECT c.update_id,i.state FROM update_context c JOIN inbox i ON i.update_id=c.update_id
@@ -213,7 +217,7 @@ def status(bot,actor,deal):
         db=bot.db
         instance=db.execute('SELECT client_id,graph_digest,state,version,refusal_epoch FROM scenario_instances WHERE deal_id=?',(deal,)).fetchone()
         latest=db.execute("SELECT digest,version FROM scenario_graphs WHERE graph_id='kizinka_manual' AND status='published' ORDER BY version DESC LIMIT 1").fetchone()
-        permission=effective_permission(db,client) or 'unknown'
+        permission=scenario_permission(bot,client)
         blocked=contact_blocked(db,client) or permission=='declined' or bool(instance and refusal_epoch(db,client)>instance[4])
         unresolved=outbound_unresolved(bot,client)
         closed=row[1] in ('won','lost')

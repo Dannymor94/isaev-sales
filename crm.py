@@ -114,6 +114,8 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
     due_count=0
     overdue_count=0
     followup_due_count=0
+    from audience_policy import enabled as audience_restricted
+    restricted=audience_restricted(bot)
     now_local=stable.business_now().isoformat(timespec='minutes')[:16]
     potential=0
     paid_total=0
@@ -137,7 +139,7 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
         haystack=f'{name} @{username} {client} {deal} {product_name or product}'.casefold()
         if query and query not in haystack: continue
         is_due=bool(not blocked and due and due<=business_date and current not in ('won','lost'))
-        draft_ready=bool(not blocked and draft_due and draft_due<=now_local and current not in ('won','lost'))
+        draft_ready=bool(not restricted and not blocked and draft_due and draft_due<=now_local and current not in ('won','lost'))
         followup_due_count+=int(draft_ready)
         if work=='followup' and not draft_ready:continue
         due_count+=int(is_due)
@@ -157,8 +159,8 @@ def registry(bot, actor, direction='all', stage='all', search='', work='all', de
         link=None
         if bot.forum and topic_state=='ready' and thread and str(bot.admin_chat).startswith('-100'):
             link=f'https://t.me/c/{str(bot.admin_chat)[4:]}/{thread}'
-        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid,followup_text=draft or '',followup_due=draft_due or '',followup_ready=draft_ready,contact_blocked=bool(blocked),topic_state=topic_state,card_state=card_state))
-    return {'deals':records,'limit':limit,'offset':offset,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'followup_due_count':followup_due_count,'now_local':now_local,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor,'scenarios_enabled':bool(getattr(bot,'scenarios_enabled',False))}
+        records.append(dict(id=deal,client_id=client,direction=direction,product=product,stage=current,version=version,owner_id=owner,name=name,username=username,topic_url=link,profile_version=profile_version,next_action=action or '',due_date=due or '',is_due=is_due,product_name=product_name or '',price_rub=price,paid_rub=paid,balance_rub=None if price is None else price-paid,followup_text='' if restricted else (draft or ''),followup_due=draft_due or '',followup_ready=draft_ready,contact_blocked=bool(blocked),topic_state=topic_state,card_state=card_state))
+    return {'deals':records,'limit':limit,'offset':offset,'total':total,'counts':counts,'due_count':due_count,'overdue_count':overdue_count,'followup_due_count':followup_due_count,'now_local':now_local,'potential_rub':potential,'paid_total_rub':paid_total,'unknown_price':unknown_price,'today':business_date,'stages':list(STAGES),'directions':dict(DIRECTIONS, **{'Общие обращения':'general'}),'supervisor':actor in bot.supervisors,'actor_id':actor,'scenarios_enabled':bool(getattr(bot,'scenarios_enabled',False)), 'audience_restricted':restricted, 'audience_enabled':actor in bot.supervisors and getattr(bot,'audience_offline_enabled',False) is True}
 
 
 def dispatch(bot, token, data):
@@ -176,6 +178,9 @@ def dispatch(bot, token, data):
     if isinstance(op,str) and op.startswith('scenario_'):
         from scenario_store import api
         return api(bot,actor,op,data)
+    if isinstance(op,str) and op.startswith('audience_'):
+        from audience_api import dispatch_audience
+        return dispatch_audience(bot,actor,op,data)
     if op=='list': return registry(bot,actor,data.get('direction','all'),data.get('stage','all'),data.get('search',''),data.get('work','all'),data.get('deal_id'))
     if op=='client_directory':return workspace.directory(bot,actor,data.get('search',''),data.get('offset',0))
     if op=='client_detail':return workspace.detail(bot,actor,data.get('client_id'),data.get('deal_offset',0),data.get('history_offset',0))
@@ -204,8 +209,12 @@ def dispatch(bot, token, data):
         else:version=stable.finish_followup(bot,actor,deal,version,data.get('kind'))
         return {'version':version}
     if op=='catalog':
-        return {'products':commerce.products(bot,actor),'templates':commerce.templates(bot,actor),'preferences':stable.preferences(bot,actor)}
-    if op=='kizinka_playbook':return commerce.kizinka_playbook(bot,actor)
+        from audience_policy import enabled
+        return {'products':commerce.products(bot,actor),'templates':[] if enabled(bot) else commerce.templates(bot,actor),'preferences':stable.preferences(bot,actor)}
+    if op=='kizinka_playbook':
+        from audience_policy import enabled
+        if enabled(bot):return {'items':[]}
+        return commerce.kizinka_playbook(bot,actor)
     if op=='templates_admin':return {'items':commerce.templates(bot,actor,True)}
     if op=='template_save':return commerce.save_template(bot,actor,data)
     if op=='deal_reopen':
@@ -233,6 +242,7 @@ def dispatch(bot, token, data):
         return {'version':version}
     if op=='invitations':
         return first_touch.registry(bot,actor)
+    if op=='invite_copy':return first_touch.copy_draft(bot,actor,data.get('id'),data.get('version'))
     if op=='invite_prepare':
         with bot.db:
             iid=first_touch.prepare(bot,actor,data.get('target_id'),data.get('source'),data.get('direction'),data.get('permission'))

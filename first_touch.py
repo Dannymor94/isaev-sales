@@ -45,16 +45,22 @@ def event(db, iid, state, actor):
     db.execute('INSERT INTO invitation_events(invitation_id,state,actor_id) VALUES (?,?,?)',(iid,state,actor))
 
 
+def pilot_invitation_allowed(bot,target,direction):
+    from audience_policy import invitation_allowed
+    return invitation_allowed(bot,target,direction)
+
+
 def prepare(bot, actor, target, source, direction, permission):
     require_supervisor(bot,actor)
     if type(target) is not int or target not in bot.testers or permission is not True or not invite_allowed(bot.db,target):
         raise PermissionError('Only consenting pilot testers')
     if not isinstance(source,str) or not source.strip() or len(source)>100 or direction not in (*DIRECTIONS.values(),'general'):
         raise ValueError('Invalid source or direction')
+    if not pilot_invitation_allowed(bot,target,direction):raise PermissionError('Purpose-specific invitation consent required')
     source=source.strip()
-    row=bot.db.execute('SELECT id,state FROM invitations WHERE target_id=?',(target,)).fetchone()
+    row=bot.db.execute('SELECT id,state,direction FROM invitations WHERE target_id=?',(target,)).fetchone()
     if row:
-        if row[1]=='declined': raise PermissionError('Contact declined')
+        if row[1]=='declined' or not pilot_invitation_allowed(bot,target,row[2]): raise PermissionError('Contact or invitation purpose unavailable')
         return row[0]
     code=PREFIX+secrets.token_urlsafe(18)
     cur=bot.db.execute('INSERT INTO invitations(target_id,code,source,direction,actor_id) VALUES (?,?,?,?,?)',(target,code,source,direction,actor))
@@ -66,9 +72,10 @@ def mark(bot, actor, iid, version, action):
     require_supervisor(bot,actor)
     if type(iid) is not int or type(version) is not int or action not in ('sent','declined'):
         raise ValueError('Invalid invitation operation')
-    row=bot.db.execute('SELECT target_id,state,version FROM invitations WHERE id=?',(iid,)).fetchone()
+    row=bot.db.execute('SELECT target_id,state,version,direction FROM invitations WHERE id=?',(iid,)).fetchone()
     if not row or row[0] not in bot.testers: raise PermissionError('Invitation not accessible')
     if row[2]!=version: raise ValueError('Stale invitation')
+    if action=='sent' and not pilot_invitation_allowed(bot,row[0],row[3]):raise PermissionError('Invitation consent unavailable')
     if row[1]==action: return version
     if row[1] not in ('prepared','sent') or (action=='sent' and row[1]!='prepared'):
         raise ValueError('Invalid invitation transition')
@@ -100,11 +107,27 @@ def redeem(bot, uid, code):
     return True
 
 
+def copy_draft(bot,actor,iid,version):
+    require_supervisor(bot,actor)
+    if type(iid) is not int or type(version) is not int:raise ValueError('Invalid invitation version')
+    row=bot.db.execute('SELECT target_id,code,direction,state,version FROM invitations WHERE id=?',(iid,)).fetchone()
+    if not row or row[0] not in bot.testers:raise PermissionError('Invitation not accessible')
+    target,code,direction,state,current=row
+    if current!=version or state not in ('prepared','sent'):raise ValueError('Stale invitation')
+    if not invite_allowed(bot.db,target) or not pilot_invitation_allowed(bot,target,direction):
+        raise PermissionError('Invitation consent unavailable')
+    username=getattr(bot,'bot_username','')
+    if not re.fullmatch(r'[A-Za-z0-9_]{5,32}',username):raise ValueError('Bot username is unavailable')
+    return {'draft':INVITE+'\n'+f'https://t.me/{username}?start={code}','version':current}
+
+
 def registry(bot, actor):
     require_supervisor(bot,actor)
     username=getattr(bot,'bot_username','')
     if not re.fullmatch(r'[A-Za-z0-9_]{5,32}',username):
         raise ValueError('Bot username is unavailable')
+    from audience_policy import enabled
+    restricted=enabled(bot)
     rows=bot.db.execute("""SELECT id,target_id,code,source,direction,state,version,sent_at,joined_at
       FROM invitations ORDER BY id DESC""")
     counts={'prepared':0,'sent':0,'joined':0,'declined':0,'sent_recorded':0}
@@ -114,7 +137,7 @@ def registry(bot, actor):
         counts[state]+=1
         counts['sent_recorded']+=int(sent is not None)
         if len(records)>=500: continue
-        link=f'https://t.me/{username}?start={code}' if state in ('prepared','sent') and invite_allowed(bot.db,target) else None
+        link=f'https://t.me/{username}?start={code}' if state in ('prepared','sent') and invite_allowed(bot.db,target) and pilot_invitation_allowed(bot,target,direction) else None
         records.append(dict(id=iid,target_id=target,source=source,direction=direction,state=state,version=version,
-          sent_at=sent,joined_at=joined,url=link,draft=(INVITE+'\n'+link) if link else None))
-    return {'invitations':records,'counts':counts,'intro':INTRO,'limit':500}
+          sent_at=sent,joined_at=joined,url=None if restricted else link,draft=(INVITE+'\n'+link) if link and not restricted else None,copy_available=bool(link)))
+    return {'invitations':records,'counts':counts,'intro':'' if restricted else INTRO,'restricted':restricted,'limit':500}

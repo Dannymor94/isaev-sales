@@ -65,7 +65,7 @@ def make_handler(bot, secret, crm_token=None):
                 if not 0<length<=131072: return self.reply(413)
                 if self.headers.get('Content-Type','').split(';')[0]!='application/json': return self.reply(415)
                 data=json.loads(self.rfile.read(length))
-                if length>16384 and (not isinstance(data,dict) or data.get('op') not in ('scenario_graph_save','scenario_graph_simulate')):
+                if length>16384 and (not isinstance(data,dict) or data.get('op') not in ('scenario_graph_save','scenario_graph_simulate','audience_preview','audience_apply')):
                     return self.reply(413)
                 result=dispatch(bot,crm_token,data)
             except CRMAuthError:
