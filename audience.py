@@ -129,7 +129,7 @@ def snapshot(bot, actor, rows):
             raise ValueError('Unknown source')
         # Never treat attribution as permission; refused contacts are not imported.
         permission = effective_permission(bot.db,target)
-        if permission == 'declined':
+        if permission == 'declined' or bot.db.execute('SELECT 1 FROM contact_restriction_events WHERE client_id=? AND blocked=1',(target,)).fetchone():
             raise PermissionError('Contact refused')
         linked = bool(bot.db.execute('SELECT 1 FROM audience_attribution WHERE target_id=? AND source_id=?',
                                      (target,source)).fetchone())
