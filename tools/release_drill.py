@@ -301,6 +301,8 @@ def drill_aud02():
         with sqlite3.connect(restored) as db:
             bot=open_bot(db);migrate(db)
             assert all_records(db)==after,'Restore/restart changed records'
+            from audience_policy import permission,initiative_allowed
+            assert permission(bot,3)=='declined' and not initiative_allowed(bot)
             bot.audience_offline_enabled=True
             assert apply(bot,1,raw,'migration_new_0001',p['fingerprint'])['replayed']
             assert marketing_status(bot,1,3)['decision']=='revoked'
