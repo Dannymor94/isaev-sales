@@ -7,7 +7,7 @@ from audience import migrate_audience
 from audience_onboarding import migrate_onboarding
 from audience_evidence import migrate_evidence,record_consent,PURPOSE
 from audience_policy import permission
-from first_touch import prepare,mark,registry
+from first_touch import prepare,mark,registry,copy_draft
 from scenario_store import seed_default,attach,status,preview,approve
 
 class AudiencePolicyTests(unittest.TestCase):
@@ -65,9 +65,16 @@ class AudiencePolicyTests(unittest.TestCase):
             with self.db:prepare(self.bot,1,2,'Fixture','tours',True)
         self.grant()
         with self.db:iid=prepare(self.bot,1,2,'Fixture','tours',True)
-        self.assertTrue(registry(self.bot,1)['invitations'][0]['draft'])
+        row=registry(self.bot,1)['invitations'][0]
+        self.assertTrue(row['copy_available'])
+        self.assertIsNone(row['draft']);self.assertIsNone(row['url'])
+        self.assertTrue(copy_draft(self.bot,1,iid,0)['draft'])
+        with self.assertRaises(PermissionError):copy_draft(self.bot,4,iid,0)
+        with self.assertRaises(ValueError):copy_draft(self.bot,1,iid,1)
         self.revoke()
+        self.assertFalse(registry(self.bot,1)['invitations'][0]['copy_available'])
         self.assertIsNone(registry(self.bot,1)['invitations'][0]['draft'])
+        with self.assertRaises(PermissionError):copy_draft(self.bot,1,iid,0)
         with self.assertRaises(PermissionError):
             with self.db:mark(self.bot,1,iid,0,'sent')
         with self.assertRaises(PermissionError):
