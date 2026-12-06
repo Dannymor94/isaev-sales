@@ -569,7 +569,7 @@ function renderAudience(data){
     if(d.consent!=='blocked'&&data.tours.length){
       const available=data.tours.filter(t=>!d.tours.some(x=>x.id===t.id));
       if(available.length){
-        const tourLabel=el('label','Тур для подтверждения #'+d.target_id),tourSelect=el('select');
+        const tourLabel=el('label','Тур для подтверждения #'+d.target_id),tourSelect=el('select');tourSelect.setAttribute('aria-label','Тур для подтверждения #'+d.target_id);
         for(const t of available){const option=el('option',t.label);option.value=t.id;tourSelect.append(option);}
         tourLabel.append(tourSelect);evidenceForm.append(tourLabel);
         const ref=field(evidenceForm,'Основание участия #'+d.target_id);ref.maxLength=80;
@@ -582,7 +582,7 @@ function renderAudience(data){
       }
     }
     if(Number.isInteger(d.consent_version)&&d.consent_decision!=='revoked'){
-      const consentLabel=el('label','Действие с согласием #'+d.target_id),decision=el('select');
+      const consentLabel=el('label','Действие с согласием #'+d.target_id),decision=el('select');decision.setAttribute('aria-label','Действие с согласием #'+d.target_id);
       for(const [id,title] of (d.consent_decision==='unknown'&&d.consent!=='blocked'?[['granted','Записать явное согласие'],['revoked','Зафиксировать отказ']]:[['revoked','Зафиксировать отзыв / отказ']])){
         const o=el('option',title);o.value=id;decision.append(o);
       }
