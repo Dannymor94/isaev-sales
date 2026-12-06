@@ -8,7 +8,8 @@ from prospects import effective_permission
 from audience_evidence import latest
 
 def enabled(bot):
-    return getattr(bot,'audience_offline_enabled',False) is True
+    # A migrated pilot database is restricted even after restart or UI disable.
+    return getattr(bot,'audience_offline_enabled',False) is True or bool(bot.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audience_consent_events'").fetchone())
 
 def permission(bot,target):
     """Effective tour promotion permission; no implicit grant from legacy records."""
