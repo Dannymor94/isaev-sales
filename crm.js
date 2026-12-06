@@ -676,11 +676,11 @@ async function renderInvites(){
   panel.open=true;panel.append(el('summary','Первые касания · '+data.counts.joined+' перешли в бот'));
   panel.append(el('p','Только согласившиеся тестовые аккаунты. Отправка вручную из личного Telegram.','sub'));
   panel.append(el('p','Подготовлено: '+data.counts.prepared+' · Отмечено отправленными: '+data.counts.sent_recorded+' · Отказ: '+data.counts.declined,'sub'));
-  const intro=el('textarea');intro.readOnly=true;intro.value=data.intro;intro.setAttribute('aria-label','Текст знакомства');panel.append(intro);
+  if(!data.restricted){const intro=el('textarea');intro.readOnly=true;intro.value=data.intro;intro.setAttribute('aria-label','Текст знакомства');panel.append(intro);}else panel.append(el('p','В пилоте текст приглашения доступен только после проверки согласия конкретного контакта.','sub'));
   const target=el('input');target.inputMode='numeric';target.placeholder='Telegram ID тестера';target.setAttribute('aria-label','Telegram ID тестера');
   const source=el('input');source.placeholder='Источник, например TEST: старый тур';source.maxLength=100;source.setAttribute('aria-label','Источник');
   const dir=el('select');dir.setAttribute('aria-label','Направление приглашения');
-  for(const key of ['general','tours','consultations','books','yoga']){const o=el('option',labels[key]);o.value=key;dir.append(o);}
+  for(const key of (data.restricted?['tours']:['general','tours','consultations','books','yoga'])){const o=el('option',labels[key]);o.value=key;dir.append(o);}
   const consent=el('input');consent.type='checkbox';const consentLabel=el('label','Тестер согласился на приглашение ');consentLabel.append(consent);
   const create=el('button','Подготовить приглашение');create.type='button';
   create.addEventListener('click',()=>{const id=Number(target.value);if(!Number.isSafeInteger(id)||id<=0||!source.value.trim()||!consent.checked){status.textContent='Укажите ID, источник и подтвердите согласие тестера.';return;}run(async()=>{await call('invite_prepare',{target_id:id,source:source.value,direction:dir.value,permission:true});await load();});});
@@ -689,9 +689,16 @@ async function renderInvites(){
     const row=el('article',undefined,'task');
     const names={prepared:'Подготовлено',sent:'Отправлено вручную',joined:'Перешёл в бот',declined:'Отказ'};
     row.append(el('p','#'+d.target_id+' · '+names[d.state]),el('p',d.source+' · '+labels[d.direction],'sub'));
-    if(d.draft){
-      const draft=el('textarea');draft.readOnly=true;draft.value=d.draft;draft.setAttribute('aria-label','Приглашение для копирования');row.append(draft);
-      const copy=el('button','Копировать');copy.type='button';copy.addEventListener('click',async()=>{if(busy||stale||expired)return;let fresh=null;await run(async()=>{const current=await call('invitations');fresh=current.invitations.find(x=>x.id===d.id&&x.version===d.version&&x.draft===d.draft);if(!fresh)row.remove();});if(!fresh||stale||expired)return;try{await navigator.clipboard.writeText(fresh.draft);status.textContent='Скопировано.';}catch{draft.focus();draft.select();status.textContent='Выделите и скопируйте текст вручную.';}});row.append(copy);
+    if(d.draft||d.copy_available){
+      if(d.draft&&!data.restricted){const draft=el('textarea');draft.readOnly=true;draft.value=d.draft;draft.setAttribute('aria-label','Приглашение для копирования');row.append(draft);}
+      actionButton(row,'Копировать',async()=>{
+        if(busy||stale||expired)return;
+        let fresh=null;
+        await run(async()=>{fresh=await call('invite_copy',{id:d.id,version:d.version});});
+        if(!fresh?.draft||stale||expired)return;
+        try{await navigator.clipboard.writeText(fresh.draft);status.textContent='Скопировано.';}
+        catch{const draft=el('textarea');draft.readOnly=true;draft.value=fresh.draft;draft.setAttribute('aria-label','Проверенное приглашение');row.append(draft);draft.focus();draft.select();status.textContent='Скопируйте выделенный текст.';}
+      });
       for(const [state,title] of [['sent','Отметить отправку'],['declined','Отказ']]){
         if(state==='sent'&&d.state!=='prepared')continue;
         const btn=el('button',title);btn.type='button';btn.addEventListener('click',()=>run(async()=>{await call('invite_mark',{id:d.id,version:d.version,state});await load();}));row.append(btn);
