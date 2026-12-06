@@ -51,6 +51,9 @@ class AudiencePolicyTests(unittest.TestCase):
         self.assertEqual(permission(self.bot,2),'declined')
         self.assertEqual(permission(self.bot,3),'unknown')
     def test_legacy_off_unchanged(self):
+        self.bot=Bot(self.api,sqlite3.connect(':memory:'),-1001234567890,{1,4},{2,3},forum=True,supervisors={1})
+        self.addCleanup(self.bot.db.close)
+        self.db=self.bot.db
         self.bot.audience_offline_enabled=False
         self.message(1,2,'Туры и ретриты')
         thread=self.db.execute('SELECT thread_id FROM client_topics WHERE client_id=2').fetchone()[0]
@@ -85,3 +88,30 @@ class AudiencePolicyTests(unittest.TestCase):
         self.assertEqual(status(self.bot,1,deal)['permission'],'declined')
         self.assertNotEqual(preview(self.bot,1,deal,'begin',1)['proposal']['action'],'draft')
         self.assertEqual(self.db.execute('SELECT count(*) FROM scenario_transitions').fetchone()[0],0)
+
+    def test_disable_and_restart_do_not_reopen_revoked_work(self):
+        self.grant();self.revoke()
+        self.bot.audience_offline_enabled=False
+        self.bot=Bot(self.api,self.db,-1001234567890,{1,4},{2,3},forum=True,supervisors={1})
+        self.bot.bot_username='SyntheticBot'
+        self.assertEqual(permission(self.bot,2),'declined')
+        with self.assertRaises(PermissionError):
+            with self.db:prepare(self.bot,1,2,'Fixture','tours',True)
+        self.message(1,2,'Туры и ретриты')
+        thread=self.db.execute('SELECT thread_id FROM client_topics WHERE client_id=2').fetchone()[0]
+        self.calls.clear()
+        self.message(2,1,'/send Synthetic initiative',thread)
+        self.assertEqual(self.deliveries(),[])
+    def test_legacy_followup_hidden_and_only_cancellation_allowed(self):
+        from stable import save_followup,finish_followup
+        from crm import registry
+        self.message(1,2,'Туры и ретриты')
+        deal,version=self.db.execute('SELECT id,version FROM deals WHERE client_id=2').fetchone()
+        with self.db:self.db.execute('INSERT INTO followup_drafts(deal_id,text,due_at,actor_id) VALUES (?,?,?,?)',(deal,'Synthetic old draft','2026-01-01T10:00',1))
+        row=registry(self.bot,1)['deals'][0]
+        self.assertEqual(row['followup_text'],'')
+        self.assertFalse(row['followup_ready'])
+        with self.assertRaises(PermissionError):save_followup(self.bot,1,deal,version,'Synthetic','2026-12-10T12:00')
+        with self.assertRaises(PermissionError):finish_followup(self.bot,1,deal,version,'sent_recorded')
+        self.assertEqual(finish_followup(self.bot,1,deal,version,'cancelled'),version+1)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM followup_drafts').fetchone()[0],0)
