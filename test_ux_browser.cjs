@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const http=require('node:http');
 const stages=['new','working','offered','awaiting_payment','won','lost','deferred'];
 const sample={id:1,client_id:2,direction:'tours',product:'',product_name:'TEST tour',name:'Synthetic customer',username:'test',stage:'new',version:0,owner_id:1,profile_version:0,price_rub:38000,paid_rub:5000,balance_rub:33000,next_action:'Отправить программу',due_date:'2026-12-03',is_due:true,topic_url:'https://t.me/c/1234567890/101'};
-let audienceEnabled=false,audienceApplied=0,audiencePreview=0,audienceConsent='unknown',audienceConsentVersion=0,audienceParticipated=false;
+let audienceEnabled=false,audienceApplied=0,audiencePreview=0,audienceConsent='unknown',audienceConsentVersion=0,audienceParticipated=false,audienceRetracted=false;
 let deal={...sample};let rejectAuth=false, rejectSave=false;let prospects=[];let clientNotes=[];let templates=[];let scenarioAttached=false,scenarioVersion=0;let editorGraph=null;
 const server=http.createServer((req,res)=>{
  if(req.url.split('?')[0]==='/crm'){res.setHeader('content-type','text/html');return res.end(fs.readFileSync('crm.html'));}
@@ -17,12 +17,13 @@ const server=http.createServer((req,res)=>{
    if(q.op==='session_start')out={session:'synthetic-session',max_age:7200,idle_timeout:1800};
    else if(q.op==='session_end')out={ok:true};
    else if(q.op==='audience_catalog'){
-     const entry={target_id:2,name:'Synthetic audience',legacy_source:'Legacy',direction:'tours',sources:[{id:'fixture',label:'Fixture source'}],tours:audienceParticipated?[{id:'tour_a',label:'Fixture tour'}]:[],consent:audienceConsent,consent_decision:audienceConsent,consent_version:audienceConsentVersion,legacy_permission:'unknown',eligible_for_review:false,linked_to_crm:true,send_authorized:false};
-     const visible=(!q.search||entry.name.toLowerCase().includes(q.search.toLowerCase()))&&(!q.source||q.source==='fixture')&&(!q.tour||(q.tour==='tour_a'&&audienceParticipated))&&(!q.consent||q.consent===audienceConsent);
+     const entry={target_id:2,name:'Synthetic audience',legacy_source:'Legacy',direction:'tours',sources:[{id:'fixture',label:'Fixture source'}],tours:audienceParticipated&&!audienceRetracted?[{id:'tour_a',label:'Fixture tour'}]:[],retracted_tour_ids:audienceRetracted?['tour_a']:[],consent:audienceConsent,consent_decision:audienceConsent,consent_version:audienceConsentVersion,legacy_permission:'unknown',eligible_for_review:false,linked_to_crm:true,send_authorized:false};
+     const visible=(!q.search||entry.name.toLowerCase().includes(q.search.toLowerCase()))&&(!q.source||q.source==='fixture')&&(!q.tour||(q.tour==='tour_a'&&audienceParticipated&&!audienceRetracted))&&(!q.consent||q.consent===audienceConsent);
      out={items:visible?[entry]:[],total:Number(visible),offset:0,limit:30,sources:entry.sources,tours:[{id:'tour_a',label:'Fixture tour'}]};
    }
    else if(q.op==='audience_lifecycle_inventory'){assert.equal(q.target_id,2);out={counts:{prospects:1,audience_attribution:1,deals:1,payment_entries:1},complete:false,deletion_authorized:false,external_review_required:true};}
    else if(q.op==='audience_participation_confirm'){assert.equal(q.target_id,2);assert.equal(q.tour_id,'tour_a');assert.equal(q.verified,true);assert.equal(q.evidence_ref,'fixture_attendance');audienceParticipated=true;out={replayed:false};}
+   else if(q.op==='audience_participation_retract'){assert.equal(q.target_id,2);assert.equal(q.tour_id,'tour_a');assert.equal(q.evidence_ref,'fixture_retract');assert.equal(q.verified,true);audienceRetracted=true;out={replayed:false};}
    else if(q.op==='audience_consent_record'){assert.equal(q.target_id,2);assert.equal(q.purpose,'tour_marketing');assert.equal(q.verified,true);assert.equal(q.version,audienceConsentVersion);audienceConsent=q.decision;audienceConsentVersion++;out={version:audienceConsentVersion,decision:audienceConsent};}
    else if(q.op==='audience_preview'){audiencePreview++;assert.equal(q.mode,'existing');out={rows:1,new:1,existing:0,fingerprint:'fixture-fingerprint'};}
    else if(q.op==='audience_apply'){assert.equal(q.fingerprint,'fixture-fingerprint');assert.match(q.batch_id,/^ui_[0-9a-f]{32}$/);assert.equal(q.csv,'target_id,source_id\n2,fixture');audienceApplied++;out={added:1,replayed:false};}
@@ -70,7 +71,7 @@ async function fit(page,width){assert.ok(await page.evaluate(()=>document.docume
  const browser=await chromium.launch({headless:true});
  try{
   for(const width of [360,390,768,1440]){
-   deal={...sample,owner_id:null};scenarioAttached=false;scenarioVersion=0;editorGraph={version:1,revision:0,digest:'synthetic-v1',status:'published',spec:{schema:1,id:'kizinka_manual',version:1,initial:'new',states:['new','introduced','stopped'],terminal:['stopped'],events:['begin','question','declined'],edges:[{source:'new',event:'begin',target:'introduced',template:'first'}]}};prospects=[];clientNotes=[];templates=[{id:1,name:'Приветствие',text:'Тестовый ответ',active:true,version:0}];rejectAuth=false;audienceEnabled=false;audienceApplied=0;audiencePreview=0;audienceConsent='unknown';audienceConsentVersion=0;audienceParticipated=false;const page=await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'dark':'light'});
+   deal={...sample,owner_id:null};scenarioAttached=false;scenarioVersion=0;editorGraph={version:1,revision:0,digest:'synthetic-v1',status:'published',spec:{schema:1,id:'kizinka_manual',version:1,initial:'new',states:['new','introduced','stopped'],terminal:['stopped'],events:['begin','question','declined'],edges:[{source:'new',event:'begin',target:'introduced',template:'first'}]}};prospects=[];clientNotes=[];templates=[{id:1,name:'Приветствие',text:'Тестовый ответ',active:true,version:0}];rejectAuth=false;audienceEnabled=false;audienceApplied=0;audiencePreview=0;audienceConsent='unknown';audienceConsentVersion=0;audienceParticipated=false;audienceRetracted=false;const page=await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'dark':'light'});
    const errors=[];page.on('pageerror',e=>errors.push(String(e)));
    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'application/javascript',body:"window.Telegram={WebApp:{initData:'synthetic',ready(){},expand(){},openTelegramLink(url){window.__opened=url;}}};"}));
    await page.goto('http://127.0.0.1:'+server.address().port+'/crm');await ready(page);
@@ -137,6 +138,10 @@ async function fit(page,width){assert.ok(await page.evaluate(()=>document.docume
    await page.getByLabel('Проверено согласие #2',{exact:true}).check();
    page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Зафиксировать согласие #2',exact:true}).click();await ready(page);assert.equal(audienceConsent,'revoked');assert.equal(audienceConsentVersion,2);
    await page.getByText('Synthetic audience · #2',{exact:true}).click();await page.getByText('Участие и согласия',{exact:true}).click();assert.equal(await page.getByRole('button',{name:'Зафиксировать согласие #2',exact:true}).count(),0);await fit(page,width);
+   await page.getByText('Исправить ошибочное участие',{exact:true}).click();
+   await page.getByLabel('Основание исправления #2',{exact:true}).fill('fixture_retract');
+   page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Отменить подтверждение #2',exact:true}).click();await ready(page);assert.equal(audienceRetracted,true);
+   await page.getByText('Synthetic audience · #2',{exact:true}).click();await page.getByText('Участие и согласия',{exact:true}).click();assert.equal(await page.getByText('Отменённых подтверждений: 1',{exact:true}).isVisible(),true);assert.equal(await page.getByRole('button',{name:'Подтвердить участие #2',exact:true}).count(),0);await fit(page,width);
    await page.getByText('Проверка связанных данных',{exact:true}).click();await page.getByRole('button',{name:'Проверить связанные данные #2',exact:true}).click();await ready(page);assert.equal(await page.getByText('Платежи: 1',{exact:true}).isVisible(),true);assert.equal(await page.getByText('Удаление не разрешено. Требуется отдельное решение по хранению и внешним копиям.',{exact:true}).isVisible(),true);await fit(page,width);
    await page.getByRole('button',{name:'Открыть профиль #2'}).click();await ready(page);assert.equal(await page.locator('#audience-panel').isVisible(),false);assert.equal(await page.locator('#client-profile').isVisible(),true);
    await tab(page,'contacts');assert.equal(await page.locator('.audience-entry').count(),1);
