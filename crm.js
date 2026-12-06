@@ -596,6 +596,20 @@ function renderAudience(data){
       });
     }else if(d.consent_decision==='revoked')evidenceForm.append(el('p','Отзыв согласия окончателен в закрытом пилоте.','sub'));
     card.append(evidenceForm);
+    const lifecycle=el('details',undefined,'task');lifecycle.append(el('summary','Проверка связанных данных'));
+    lifecycle.append(el('p','Диагностика перед исправлением или удалением. Не удаляет записи. Внешние копии и резервные архивы требуют отдельной проверки.','sub'));
+    const inventoryResult=el('div');
+    actionButton(lifecycle,'Проверить связанные данные #'+d.target_id,()=>run(async()=>{
+      const report=await call('audience_lifecycle_inventory',{target_id:d.target_id});
+      inventoryResult.replaceChildren();
+      inventoryResult.append(el('p','Обнаруженные связи в базе. Это неполный инвентаризационный отчёт.','sub'));
+      const groups={prospects:'Контакты',prospect_events:'История контакта',audience_attribution:'Источники',audience_onboarding_evidence:'Основания импорта',audience_participation:'Участие',audience_consent_events:'Согласия',deals:'Сделки',payment_entries:'Платежи',client_notes:'Заметки',outbox:'Связанные отправки',shared_batches:'Пакеты импорта'};
+      for(const [key,label] of Object.entries(groups))inventoryResult.append(el('p',label+': '+(report.counts[key]??0)));
+      const more=el('details');more.append(el('summary','Технические связи'));
+      for(const [key,value] of Object.entries(report.counts))if(!Object.hasOwn(groups,key)&&value>0)more.append(el('p',key+': '+value,'sub'));
+      inventoryResult.append(more,el('p','Удаление не разрешено. Требуется отдельное решение по хранению и внешним копиям.','sub'));
+    }));
+    lifecycle.append(inventoryResult);card.append(lifecycle);
     if(d.linked_to_crm)actionButton(card,'Открыть профиль #'+d.target_id,()=>openClient(d.target_id));
     else card.append(el('p','Нет профиля в CRM','sub'));
     panel.append(card);
