@@ -21,6 +21,7 @@ const server=http.createServer((req,res)=>{
      const visible=(!q.search||entry.name.toLowerCase().includes(q.search.toLowerCase()))&&(!q.source||q.source==='fixture')&&(!q.tour||(q.tour==='tour_a'&&audienceParticipated))&&(!q.consent||q.consent===audienceConsent);
      out={items:visible?[entry]:[],total:Number(visible),offset:0,limit:30,sources:entry.sources,tours:[{id:'tour_a',label:'Fixture tour'}]};
    }
+   else if(q.op==='audience_lifecycle_inventory'){assert.equal(q.target_id,2);out={counts:{prospects:1,audience_attribution:1,deals:1,payment_entries:1},complete:false,deletion_authorized:false,external_review_required:true};}
    else if(q.op==='audience_participation_confirm'){assert.equal(q.target_id,2);assert.equal(q.tour_id,'tour_a');assert.equal(q.verified,true);assert.equal(q.evidence_ref,'fixture_attendance');audienceParticipated=true;out={replayed:false};}
    else if(q.op==='audience_consent_record'){assert.equal(q.target_id,2);assert.equal(q.purpose,'tour_marketing');assert.equal(q.verified,true);assert.equal(q.version,audienceConsentVersion);audienceConsent=q.decision;audienceConsentVersion++;out={version:audienceConsentVersion,decision:audienceConsent};}
    else if(q.op==='audience_preview'){audiencePreview++;assert.equal(q.mode,'existing');out={rows:1,new:1,existing:0,fingerprint:'fixture-fingerprint'};}
@@ -136,6 +137,7 @@ async function fit(page,width){assert.ok(await page.evaluate(()=>document.docume
    await page.getByLabel('Проверено согласие #2',{exact:true}).check();
    page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Зафиксировать согласие #2',exact:true}).click();await ready(page);assert.equal(audienceConsent,'revoked');assert.equal(audienceConsentVersion,2);
    await page.getByText('Synthetic audience · #2',{exact:true}).click();await page.getByText('Участие и согласия',{exact:true}).click();assert.equal(await page.getByRole('button',{name:'Зафиксировать согласие #2',exact:true}).count(),0);await fit(page,width);
+   await page.getByText('Проверка связанных данных',{exact:true}).click();await page.getByRole('button',{name:'Проверить связанные данные #2',exact:true}).click();await ready(page);assert.equal(await page.getByText('Платежи: 1',{exact:true}).isVisible(),true);assert.equal(await page.getByText('Удаление не разрешено. Требуется отдельное решение по хранению и внешним копиям.',{exact:true}).isVisible(),true);await fit(page,width);
    await page.getByRole('button',{name:'Открыть профиль #2'}).click();await ready(page);assert.equal(await page.locator('#audience-panel').isVisible(),false);assert.equal(await page.locator('#client-profile').isVisible(),true);
    await tab(page,'contacts');assert.equal(await page.locator('.audience-entry').count(),1);
    audienceEnabled=false;await page.locator('#refresh').click();await ready(page);assert.equal(await page.locator('#audience-panel').isVisible(),false);assert.equal(await page.locator('.audience-entry').count(),0);
