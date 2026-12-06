@@ -18,6 +18,7 @@ def permission(bot,target):
     if target not in bot.testers:return 'unknown'
     if bot.db.execute('SELECT 1 FROM contact_restriction_events WHERE client_id=? AND blocked=1',(target,)).fetchone():
         return 'declined'
+    if not bot.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audience_consent_events'").fetchone():return 'unknown'
     _,decision=latest(bot.db,target)
     if decision=='revoked':return 'declined'
     return 'granted' if legacy=='granted' and decision=='granted' else 'unknown'
