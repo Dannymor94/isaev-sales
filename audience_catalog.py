@@ -31,7 +31,7 @@ def catalog(bot,actor,search='',source=None,tour=None,consent=None,offset=0):
                     JOIN audience_sources s ON s.source_id=a.source_id WHERE a.target_id=? ORDER BY s.label,s.source_id""",(target,))]
                 tt=[dict(id=k,label=v) for k,v in bot.db.execute("""SELECT t.tour_id,t.label FROM audience_participation p
                     JOIN audience_tours t ON t.tour_id=p.tour_id WHERE p.target_id=? ORDER BY t.label,t.tour_id""",(target,))]
-                _,decision=latest(bot.db,target)
+                version,decision=latest(bot.db,target)
                 permission=effective_permission(bot.db,target)
                 try:check_scope(bot,target);blocked=False
                 except PermissionError:blocked=True
@@ -43,7 +43,7 @@ def catalog(bot,actor,search='',source=None,tour=None,consent=None,offset=0):
                 if search.strip().casefold() not in haystack.casefold():continue
                 linked=bool(bot.db.execute('SELECT 1 FROM profiles WHERE client_id=?',(target,)).fetchone())
                 rows.append(dict(target_id=target,name=name,legacy_source=legacy,direction=direction,
-                                 sources=ss,tours=tt,consent=state,legacy_permission=permission,
+                                 sources=ss,tours=tt,consent=state,consent_decision=decision,consent_version=version,legacy_permission=permission,
                                  eligible_for_review=not blocked and decision=='granted' and permission=='granted',
                                  linked_to_crm=linked,send_authorized=False))
         return dict(items=rows[offset:offset+PAGE],total=len(rows),offset=offset,limit=PAGE,
