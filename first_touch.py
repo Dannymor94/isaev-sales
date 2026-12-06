@@ -118,7 +118,7 @@ def copy_draft(bot,actor,iid,version):
         raise PermissionError('Invitation consent unavailable')
     username=getattr(bot,'bot_username','')
     if not re.fullmatch(r'[A-Za-z0-9_]{5,32}',username):raise ValueError('Bot username is unavailable')
-    return {'draft':INVITE+'\\n'+f'https://t.me/{username}?start={code}','version':current}
+    return {'draft':INVITE+'\n'+f'https://t.me/{username}?start={code}','version':current}
 
 
 def registry(bot, actor):
