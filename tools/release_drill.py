@@ -304,7 +304,11 @@ def drill_aud02():
             bot.audience_offline_enabled=True
             assert apply(bot,1,raw,'migration_new_0001',p['fingerprint'])['replayed']
             assert marketing_status(bot,1,3)['decision']=='revoked'
-            assert status(bot,1,deal)['instance']['state']=='introduced'
+            restored_status=status(bot,1,deal)
+            assert restored_status['instance']['state']=='stopped'
+            assert restored_status['instance']['stored_state']=='introduced'
+            assert restored_status['permission']=='declined'
+            assert len(history(bot,1,deal)['items'])==1
             checks(db)
         assert hashlib.sha256(pre.read_bytes()).hexdigest()==digest
         rollback=path/'rollback.sqlite3';snapshot(pre,rollback)
