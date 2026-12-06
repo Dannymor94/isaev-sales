@@ -3,12 +3,15 @@ import audience
 import audience_onboarding
 import audience_evidence as evidence
 from audience_catalog import catalog
+from audience_lifecycle import inventory
 
 def dispatch_audience(bot,actor,op,data):
     audience.guard(bot,actor)
     if op=='audience_catalog':
         return catalog(bot,actor,data.get('search',''),data.get('source'),data.get('tour'),
                        data.get('consent'),data.get('offset',0))
+    if op=='audience_lifecycle_inventory':
+        return inventory(bot,actor,data.get('target_id'))
     if op=='audience_tour_register':
         return evidence.register_tour(bot,actor,data.get('tour_id'),data.get('label'))
     if op=='audience_participation_confirm':
