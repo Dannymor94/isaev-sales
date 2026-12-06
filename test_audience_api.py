@@ -46,7 +46,7 @@ class AudienceApiTests(unittest.TestCase):
         self.enable()
         self.assertTrue(self.call('list')['audience_enabled'])
         self.assertFalse(self.call('list',self.operator)['audience_enabled'])
-        for op in ('audience_catalog','audience_source_register','audience_preview','audience_apply','audience_tour_register','audience_participation_confirm','audience_consent_record'):
+        for op in ('audience_catalog','audience_source_register','audience_preview','audience_apply','audience_tour_register','audience_participation_confirm','audience_consent_record','audience_lifecycle_inventory'):
             with self.assertRaises(PermissionError):self.call(op,self.operator)
             with self.assertRaises(PermissionError):self.call(op,'invalid')
         self.call('session_end')
@@ -119,3 +119,21 @@ class AudienceApiTests(unittest.TestCase):
         self.call('audience_consent_record',**dict(kw,decision='revoked',verified=True))
         row=self.call('audience_catalog')['items'][0]
         self.assertEqual((row['consent'],row['consent_decision'],row['consent_version']),('blocked','revoked',1))
+
+    def test_lifecycle_inventory_read_only_scoped_and_incomplete(self):
+        self.enable()
+        raw='target_id,source_id\n2,fixture\n'
+        p=self.call('audience_preview',mode='existing',csv=raw)
+        self.call('audience_apply',mode='existing',csv=raw,batch_id='fixture_batch_00001',fingerprint=p['fingerprint'])
+        before=self.db.total_changes
+        report=self.call('audience_lifecycle_inventory',target_id=2)
+        self.assertEqual(report['counts']['prospects'],1)
+        self.assertEqual(report['counts']['audience_attribution'],1)
+        self.assertEqual(report['counts']['shared_batches'],1)
+        self.assertEqual(report['counts']['deals'],0)
+        self.assertFalse(report['complete'])
+        self.assertFalse(report['deletion_authorized'])
+        self.assertTrue(report['external_review_required'])
+        self.assertEqual(before,self.db.total_changes)
+        with self.assertRaises(PermissionError):self.call('audience_lifecycle_inventory',target_id=99)
+        with self.assertRaises(ValueError):self.call('audience_lifecycle_inventory',target_id=3)
