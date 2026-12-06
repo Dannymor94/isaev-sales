@@ -16,6 +16,11 @@ def migrate_evidence(db):
                 evidence_ref TEXT NOT NULL,actor_id INTEGER NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY(target_id,tour_id))""",
+            """CREATE TABLE IF NOT EXISTS audience_participation_retractions(
+                target_id INTEGER NOT NULL,tour_id TEXT NOT NULL,evidence_ref TEXT NOT NULL,
+                actor_id INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(target_id,tour_id),
+                FOREIGN KEY(target_id,tour_id) REFERENCES audience_participation(target_id,tour_id))""",
             """CREATE TABLE IF NOT EXISTS audience_consent_events(
                 target_id INTEGER NOT NULL REFERENCES prospects(target_id),
                 purpose TEXT NOT NULL CHECK(purpose='tour_marketing'),
@@ -29,6 +34,7 @@ def migrate_evidence(db):
         for table,predicate in (
             ('audience_tours','tour_id=NEW.tour_id'),
             ('audience_participation','target_id=NEW.target_id AND tour_id=NEW.tour_id'),
+            ('audience_participation_retractions','target_id=NEW.target_id AND tour_id=NEW.tour_id'),
             ('audience_consent_events','target_id=NEW.target_id AND purpose=NEW.purpose AND version=NEW.version'),
         ):
             for action in ('UPDATE','DELETE'):
@@ -71,10 +77,26 @@ def confirm_participation(bot,actor,target,tour_id,evidence,verified):
             raise ValueError('Unknown tour')
         row=bot.db.execute('SELECT evidence_ref FROM audience_participation WHERE target_id=? AND tour_id=?',(target,tour_id)).fetchone()
         if row:
+            if bot.db.execute('SELECT 1 FROM audience_participation_retractions WHERE target_id=? AND tour_id=?',(target,tour_id)).fetchone():raise ValueError('Retracted participation requires reconciliation')
             if row[0]!=evidence:raise ValueError('Conflicting evidence; reconcile')
             return {'replayed':True}
         bot.db.execute('INSERT INTO audience_participation(target_id,tour_id,evidence_ref,actor_id) VALUES (?,?,?,?)',
                        (target,tour_id,evidence,actor))
+    return {'replayed':False}
+
+def retract_participation(bot,actor,target,tour_id,evidence,verified):
+    guard(bot,actor)
+    if verified is not True:raise PermissionError('Explicit evidence review required')
+    tour_id=source_key(tour_id);evidence=evidence_ref(evidence)
+    with transaction(bot.db):
+        prospect(bot,target)
+        if not bot.db.execute('SELECT 1 FROM audience_participation WHERE target_id=? AND tour_id=?',(target,tour_id)).fetchone():
+            raise ValueError('Unknown participation')
+        row=bot.db.execute('SELECT evidence_ref FROM audience_participation_retractions WHERE target_id=? AND tour_id=?',(target,tour_id)).fetchone()
+        if row:
+            if row[0]!=evidence:raise ValueError('Conflicting retraction')
+            return {'replayed':True}
+        bot.db.execute('INSERT INTO audience_participation_retractions(target_id,tour_id,evidence_ref,actor_id) VALUES (?,?,?,?)',(target,tour_id,evidence,actor))
     return {'replayed':False}
 
 def latest(db,target):
