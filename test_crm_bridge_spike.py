@@ -76,13 +76,21 @@ class BridgeSpikeTests(unittest.TestCase):
         self.spike.record(A, request(request_id="demo-two", direction="books", product="demo-book",
                                      expected_contact_version=1))
         r = self.spike.record(A, request(request_id="demo-three", expected_contact_version=2,
-                                          expected_deal_version=1, outcome="declined", stage="deferred"))
+                                          expected_deal_version=1, outcome="opt_out", stage="deferred"))
         self.assertEqual(r["permission"], "declined")
         c = self.spike.read(A,"synthetic_test")
         self.assertTrue(all(d["due"] is None for d in c["deals"]))
         with self.assertRaises(PermissionError):
             self.spike.record(A, request(request_id="demo-four", expected_contact_version=3,
                                           expected_deal_version=2))
+
+    def test_product_decline_is_not_global_opt_out(self):
+        r = self.spike.record(A, request(outcome="product_declined", stage="deferred", due=None))
+        self.assertEqual(r["permission"], "unknown")
+        self.assertEqual(r["stage"], "deferred")
+        self.spike.record(A, request(request_id="demo-two", product="demo-other",
+                                     expected_contact_version=1))
+        self.assertEqual(len(self.spike.read(A,"synthetic_test")["deals"]), 2)
 
     def test_reject_invalid_fields_and_non_synthetic_identity(self):
         for changes in ({"actor":"demo-owner"}, {"username":"ordinary_user"},
