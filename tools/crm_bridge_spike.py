@@ -72,7 +72,7 @@ class Spike:
         require_text(req["product"], r"demo-[a-z0-9-]{1,40}")
         if req["direction"] not in DIRECTIONS or req["stage"] not in STAGES:
             raise ValueError("Invalid direction or stage")
-        if req["outcome"] not in ("note", "interested", "question", "declined", "no_reply"):
+        if req["outcome"] not in ("note", "interested", "question", "product_declined", "opt_out", "no_reply"):
             raise ValueError("Invalid outcome")
         if req["due"] is not None:
             require_text(req["due"], r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -117,7 +117,7 @@ class Spike:
                     raise ValueError("Stale deal")
             if permission == "declined" and req["stage"] != old_stage:
                 raise PermissionError("Contact refused")
-            if req["outcome"] == "declined":
+            if req["outcome"] == "opt_out":
                 permission = "declined"
                 self.db.execute("UPDATE lead SET due=NULL,version=version+1 WHERE person_id=? AND id<>?",
                                 (pid,did))
@@ -128,7 +128,7 @@ class Spike:
             eid = self.db.execute("INSERT INTO interaction(person_id,lead_id,actor,outcome) VALUES (?,?,?,?)",
                                   (pid,did,actor,req["outcome"])).lastrowid
             result = dict(contact_id=pid, deal_id=did, contact_version=cv+1, deal_version=dv+1,
-                          interaction_id=eid, permission=permission, due=due, request_id=req["request_id"])
+                          interaction_id=eid, stage=req["stage"], permission=permission, due=due, request_id=req["request_id"])
             self.db.execute("INSERT INTO receipt VALUES (?,?,?,?,?)",
                             (workspace,actor,req["request_id"],digest,json.dumps(result)))
             return result
